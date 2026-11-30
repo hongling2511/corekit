@@ -1,12 +1,15 @@
 package main_test
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,12 +186,16 @@ func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
 	srv := testkit.StartRedis(t.Context(), t)
 	recv := startOTLPReceiver(t, 0)
 	s, base, admin := startBoth(t, nil, "--redis.addr="+srv.Addr(), "--tracing.endpoint="+recv.root+"/v1/traces")
+	// Probed before any request, as a deployment does: the probe opens the
+	// first connection to Redis, handshake included, outside any request.
+	status, _ := get(t, admin+"/readyz")
+	require.Equal(t, http.StatusOK, status)
 	var ada user
 	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name":"ada"}`), &ada)
 
 	r := getUser(t, base, ada.ID) // a cache miss: MGET, the database, then the fill script
 	testkit.AssertOK(t, r, nil)
-	status, _ := get(t, admin+"/readyz") // pings Redis outside any request
+	status, _ = get(t, admin+"/readyz")
 	require.Equal(t, http.StatusOK, status)
 	stop(t, s)
 
@@ -297,7 +304,8 @@ func TestReadyzFailsInTimeWhenRedisNeverAnswers(t *testing.T) {
 
 // fillGate is a TCP proxy in front of Redis that holds the first command
 // writing the cache entry key (a SET or a script) until released, so a
-// test can change the user while a cache fill is on its way.
+// test can change the user while a cache fill is on its way. It reads the
+// client's bytes as whole RESP commands, however TCP splits them.
 type fillGate struct {
 	addr    string
 	held    chan struct{} // closed once the fill is held
@@ -311,10 +319,17 @@ func startFillGate(t *testing.T, target, key string) *fillGate {
 	released := make(chan struct{})
 	g := &fillGate{addr: ln.Addr().String(), held: make(chan struct{}), release: sync.OnceFunc(func() { close(released) })}
 	var once sync.Once
-	match := func(b []byte) bool {
-		b = bytes.ToUpper(b)
-		return bytes.Contains(b, []byte(strings.ToUpper(key)+"\r\n")) &&
-			(bytes.Contains(b, []byte("\r\nSET\r\n")) || bytes.Contains(b, []byte("\r\nEVAL\r\n")))
+	isFill := func(args []string) bool {
+		if len(args) < 2 {
+			return false
+		}
+		switch strings.ToUpper(args[0]) {
+		case "SET":
+			return args[1] == key
+		case "EVAL":
+			return slices.Contains(args[1:], key)
+		}
+		return false
 	}
 	var conns sync.WaitGroup
 	t.Cleanup(func() {
@@ -342,23 +357,21 @@ func startFillGate(t *testing.T, target, key string) *fillGate {
 			go func() {
 				defer conns.Done()
 				defer func() { _ = s.Close() }()
-				buf := make([]byte, 64<<10)
+				r := bufio.NewReader(c)
 				for {
-					n, err := c.Read(buf)
-					if n > 0 {
-						hold := false
-						if match(buf[:n]) {
-							once.Do(func() { hold = true })
-						}
-						if hold {
-							close(g.held)
-							<-released
-						}
-						if _, err := s.Write(buf[:n]); err != nil {
-							return
-						}
-					}
+					raw, args, err := readRESPCommand(r)
 					if err != nil {
+						return
+					}
+					hold := false
+					if isFill(args) {
+						once.Do(func() { hold = true })
+					}
+					if hold {
+						close(g.held)
+						<-released
+					}
+					if _, err := s.Write(raw); err != nil {
 						return
 					}
 				}
@@ -366,6 +379,41 @@ func startFillGate(t *testing.T, target, key string) *fillGate {
 		}
 	}()
 	return g
+}
+
+// readRESPCommand reads one command a client sends, an array of bulk
+// strings, and returns its bytes and its arguments.
+func readRESPCommand(r *bufio.Reader) (raw []byte, args []string, err error) {
+	line := func() (string, error) {
+		l, err := r.ReadString('\n')
+		raw = append(raw, l...)
+		return strings.TrimSuffix(l, "\r\n"), err
+	}
+	head, err := line()
+	if err != nil {
+		return nil, nil, err
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(head, "*"))
+	if err != nil || !strings.HasPrefix(head, "*") {
+		return nil, nil, fmt.Errorf("not a RESP array: %q", head)
+	}
+	for range n {
+		h, err := line()
+		if err != nil {
+			return nil, nil, err
+		}
+		size, err := strconv.Atoi(strings.TrimPrefix(h, "$"))
+		if err != nil || !strings.HasPrefix(h, "$") {
+			return nil, nil, fmt.Errorf("not a RESP bulk string: %q", h)
+		}
+		b := make([]byte, size+2) // with its \r\n
+		if _, err := io.ReadFull(r, b); err != nil {
+			return nil, nil, err
+		}
+		raw = append(raw, b...)
+		args = append(args, string(b[:size]))
+	}
+	return raw, args, nil
 }
 
 func TestALateCacheFillDoesNotReviveAChangedUser(t *testing.T) {

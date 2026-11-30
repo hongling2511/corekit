@@ -103,6 +103,9 @@ func (h tracingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 
 func (h tracingHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if ctx.Value(untracedKey{}) != nil {
+			return next(ctx, cmds) // a connection's handshake is a pipeline too
+		}
 		ctx, end := h.tracer.StartClientSpan(ctx, "redis PIPELINE")
 		err := next(ctx, cmds)
 		end(callErr(err), spanAttrs("PIPELINE"))
