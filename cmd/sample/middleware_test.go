@@ -41,8 +41,8 @@ func TestCORSIsAppliedOnlyWhenEnabled(t *testing.T) {
 
 		r := request(t, http.MethodGet, base+"/users", "", "Origin", origin)
 
-		assert.Equal(t, http.StatusOK, r.status)
-		assert.Empty(t, r.header.Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, http.StatusOK, r.Status)
+		assert.Empty(t, r.Header.Get("Access-Control-Allow-Origin"))
 	})
 
 	_, base := startHTTP(t, nil, "--middleware.enabled=cors",
@@ -50,22 +50,22 @@ func TestCORSIsAppliedOnlyWhenEnabled(t *testing.T) {
 	t.Run("allowed origin", func(t *testing.T) {
 		r := request(t, http.MethodGet, base+"/users", "", "Origin", origin)
 
-		assert.Equal(t, http.StatusOK, r.status)
-		assert.Equal(t, origin, r.header.Get("Access-Control-Allow-Origin"))
-		assert.Contains(t, r.header.Values("Vary"), "Origin")
-		assert.Equal(t, "X-Trace-Id", r.header.Get("Access-Control-Expose-Headers"))
+		assert.Equal(t, http.StatusOK, r.Status)
+		assert.Equal(t, origin, r.Header.Get("Access-Control-Allow-Origin"))
+		assert.Contains(t, r.Header.Values("Vary"), "Origin")
+		assert.Equal(t, "X-Trace-Id", r.Header.Get("Access-Control-Expose-Headers"))
 	})
 	t.Run("failure envelopes carry it too", func(t *testing.T) {
 		r := request(t, http.MethodGet, base+"/users/42", "", "Origin", origin)
 
-		assert.Equal(t, http.StatusNotFound, r.status)
-		assert.Equal(t, origin, r.header.Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, http.StatusNotFound, r.Status)
+		assert.Equal(t, origin, r.Header.Get("Access-Control-Allow-Origin"))
 	})
 	t.Run("other origin", func(t *testing.T) {
 		r := request(t, http.MethodGet, base+"/users", "", "Origin", "https://evil.example")
 
-		assert.Equal(t, http.StatusOK, r.status)
-		assert.Empty(t, r.header.Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, http.StatusOK, r.Status)
+		assert.Empty(t, r.Header.Get("Access-Control-Allow-Origin"))
 	})
 	t.Run("preflight", func(t *testing.T) {
 		req, err := http.NewRequest(http.MethodOptions, base+"/users", nil)
@@ -93,19 +93,19 @@ func TestTimeoutAnswersWithTheTimeoutEnvelope(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			r := request(t, http.MethodGet, base+"/demo/slow?"+query, "")
 
-			assert.Equal(t, http.StatusGatewayTimeout, r.status)
-			assert.Equal(t, 100008, r.body.Code)
-			assert.Equal(t, "request timed out", r.body.Message)
-			assert.Equal(t, "null", string(r.body.Data))
-			require.NotEmpty(t, r.body.TraceID)
-			assert.Equal(t, r.body.TraceID, r.header.Get("X-Trace-Id"))
-			logs := requestLogs(t, s, r.body.TraceID, "http request")
+			assert.Equal(t, http.StatusGatewayTimeout, r.Status)
+			assert.Equal(t, 100008, r.Body.Code)
+			assert.Equal(t, "request timed out", r.Body.Message)
+			assert.Equal(t, "null", string(r.Body.Data))
+			require.NotEmpty(t, r.Body.TraceID)
+			assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"))
+			logs := requestLogs(t, s, r.Body.TraceID, "http request")
 			assert.Equal(t, http.StatusGatewayTimeout, logs[len(logs)-1].Status, "the fixed chain sees the timeout answer")
 		})
 	}
 
 	fast := request(t, http.MethodGet, base+"/demo/slow?wait=1ms", "")
-	assert.Equal(t, http.StatusOK, fast.status)
+	assert.Equal(t, http.StatusOK, fast.Status)
 }
 
 func TestRegisteredInternalErrorAfterTheDeadlineKeepsItsCode(t *testing.T) {
@@ -114,9 +114,9 @@ func TestRegisteredInternalErrorAfterTheDeadlineKeepsItsCode(t *testing.T) {
 	// The handler chooses errx.ErrInternal itself, with the deadline error as its cause.
 	r := request(t, http.MethodGet, base+"/demo/slow?wait=5s&on_deadline=internal", "")
 
-	assert.Equal(t, http.StatusInternalServerError, r.status)
-	assert.Equal(t, 100001, r.body.Code)
-	assert.Equal(t, "internal error", r.body.Message)
+	assert.Equal(t, http.StatusInternalServerError, r.Status)
+	assert.Equal(t, 100001, r.Body.Code)
+	assert.Equal(t, "internal error", r.Body.Message)
 }
 
 func TestTimeoutIsOffByDefault(t *testing.T) {
@@ -124,7 +124,7 @@ func TestTimeoutIsOffByDefault(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/demo/slow?wait=300ms", "")
 
-	assert.Equal(t, http.StatusOK, r.status)
+	assert.Equal(t, http.StatusOK, r.Status)
 }
 
 func TestRateLimitAnswersWithTheTooManyRequestsEnvelope(t *testing.T) {
@@ -133,17 +133,17 @@ func TestRateLimitAnswersWithTheTooManyRequestsEnvelope(t *testing.T) {
 		"--middleware.ratelimit.rate=0.001", "--middleware.ratelimit.burst=2")
 
 	for range 2 {
-		assert.Equal(t, http.StatusOK, request(t, http.MethodGet, base+"/users", "").status)
+		assert.Equal(t, http.StatusOK, request(t, http.MethodGet, base+"/users", "").Status)
 	}
 	r := request(t, http.MethodGet, base+"/users", "")
 
-	assert.Equal(t, http.StatusTooManyRequests, r.status)
-	assert.Equal(t, 100009, r.body.Code)
-	assert.Equal(t, "too many requests", r.body.Message)
-	assert.Equal(t, "null", string(r.body.Data))
-	require.NotEmpty(t, r.body.TraceID)
-	assert.Equal(t, r.body.TraceID, r.header.Get("X-Trace-Id"))
-	logs := requestLogs(t, s, r.body.TraceID, "http request")
+	assert.Equal(t, http.StatusTooManyRequests, r.Status)
+	assert.Equal(t, 100009, r.Body.Code)
+	assert.Equal(t, "too many requests", r.Body.Message)
+	assert.Equal(t, "null", string(r.Body.Data))
+	require.NotEmpty(t, r.Body.TraceID)
+	assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"))
+	logs := requestLogs(t, s, r.Body.TraceID, "http request")
 	assert.Equal(t, http.StatusTooManyRequests, logs[len(logs)-1].Status, "the fixed chain sees the rejection")
 }
 
@@ -151,7 +151,7 @@ func TestRateLimitIsOffByDefault(t *testing.T) {
 	_, base := startHTTP(t, nil, "--middleware.ratelimit.rate=0.001", "--middleware.ratelimit.burst=1")
 
 	for range 3 {
-		assert.Equal(t, http.StatusOK, request(t, http.MethodGet, base+"/users", "").status)
+		assert.Equal(t, http.StatusOK, request(t, http.MethodGet, base+"/users", "").Status)
 	}
 }
 
@@ -159,12 +159,12 @@ func TestBusinessMiddlewareRegistersLikeTheBuiltIns(t *testing.T) {
 	t.Run("off by default", func(t *testing.T) {
 		_, base := startHTTP(t, nil)
 
-		assert.Empty(t, request(t, http.MethodGet, base+"/users", "").header.Get("X-Served-By"))
+		assert.Empty(t, request(t, http.MethodGet, base+"/users", "").Header.Get("X-Served-By"))
 	})
 	t.Run("enabled", func(t *testing.T) {
 		_, base := startHTTP(t, nil, "--middleware.enabled=served_by")
 
-		assert.Equal(t, "sample", request(t, http.MethodGet, base+"/users", "").header.Get("X-Served-By"))
+		assert.Equal(t, "sample", request(t, http.MethodGet, base+"/users", "").Header.Get("X-Served-By"))
 	})
 }
 
@@ -181,9 +181,9 @@ func TestMiddlewaresAreEnabledFromTheConfigFile(t *testing.T) {
 	first := request(t, http.MethodGet, base+"/users", "")
 	second := request(t, http.MethodGet, base+"/users", "")
 
-	assert.Equal(t, http.StatusOK, first.status)
-	assert.Equal(t, http.StatusTooManyRequests, second.status)
-	assert.Equal(t, "sample", second.header.Get("X-Served-By"), "served_by runs before ratelimit, in the listed order")
+	assert.Equal(t, http.StatusOK, first.Status)
+	assert.Equal(t, http.StatusTooManyRequests, second.Status)
+	assert.Equal(t, "sample", second.Header.Get("X-Served-By"), "served_by runs before ratelimit, in the listed order")
 }
 
 func TestInvalidMiddlewareOptionsAreRejected(t *testing.T) {

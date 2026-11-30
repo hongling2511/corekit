@@ -1,0 +1,43 @@
+package db
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"log/slog"
+
+	"github.com/pressly/goose/v3"
+	"gorm.io/gorm"
+)
+
+// Migrate applies, in version order, every migration in migrations not
+// applied yet, bringing the database to the latest version. migrations
+// holds goose SQL files (00001_create_users.sql, ...) at its root; embed
+// them in the binary with embed.FS. The applied versions are recorded in
+// the goose_db_version table. Each applied migration is logged.
+func Migrate(ctx context.Context, g *gorm.DB, migrations fs.FS) error {
+	sqlDB, err := g.DB()
+	if err != nil {
+		return err
+	}
+	p, err := goose.NewProvider(goose.DialectMySQL, sqlDB, migrations, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	results, err := p.Up(ctx)
+	for _, r := range results {
+		if r.Error == nil {
+			slog.InfoContext(ctx, "migration applied", "version", r.Source.Version, "file", r.Source.Path,
+				"elapsed_ms", float64(r.Duration.Microseconds())/1000)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	version, err := p.GetDBVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	slog.InfoContext(ctx, "database migrated", "version", version, "applied", len(results))
+	return nil
+}

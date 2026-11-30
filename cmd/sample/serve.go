@@ -13,13 +13,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/hongling2511/corekit/app"
+	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
 )
 
 // `serve` runs the management server, the HTTP server and, after them, a
-// placeholder component. Environment variables read by serve alone make the
+// placeholder component; the users live in the database db.dsn names. Environment variables read by serve alone make the
 // placeholder demonstrate the shutdown behaviour and add demo readiness
 // checks; they are not configuration keys.
 const (
@@ -87,11 +88,15 @@ func serveCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
-			users := &userHandler{svc: newUserService()}
 			tracer, err := obs.NewTracer(ctx, &opts.Tracing, "sample")
 			if err != nil {
 				return err
 			}
+			database, err := db.Open(ctx, &opts.DB, tracer)
+			if err != nil {
+				return err
+			}
+			users := &userHandler{svc: newUserService(newUserDBStore(database))}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
 				users.routes(r)
@@ -103,12 +108,17 @@ func serveCommand(opts *Options) app.Command {
 			// probes and metrics answer while the others drain, and the last
 			// spans are flushed after them, all within shutdown.timeout.
 			admin := obs.NewAdmin(&opts.Admin, metrics)
+			admin.AddReadinessCheck("db", func(ctx context.Context) error { return db.Ping(ctx, database) })
 			for _, c := range checks {
 				admin.AddReadinessCheck(c.name, c.check)
 			}
 			// The drain runs last so it stops first: /readyz fails at once and
 			// the others keep serving through the drain window.
-			return app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, server, second, admin.Drain(opts.Shutdown.DrainWindow))
+			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, server, second, admin.Drain(opts.Shutdown.DrainWindow)); err != nil {
+				return err // the connections go with the process
+			}
+			// After a clean stop no statement is in flight: Close returns at once.
+			return db.Close(context.WithoutCancel(ctx), database)
 		},
 	}
 }

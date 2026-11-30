@@ -22,15 +22,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-// envelope is the response body every endpoint returns.
-type envelope struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-	TraceID string          `json:"trace_id"`
-}
+	"github.com/hongling2511/corekit/testkit"
+)
 
 // startHTTP starts `sample serve` on a random local port and returns it with
 // the base URL of its HTTP server.
@@ -46,37 +40,10 @@ func startHTTP(t *testing.T, env []string, args ...string) (*serving, string) {
 	return s, "http://" + f.Addr
 }
 
-type response struct {
-	status int
-	header http.Header
-	body   envelope
-	raw    string
-}
-
 // request sends method url with an optional JSON body and decodes the envelope.
-func request(t *testing.T, method, url, body string, header ...string) response {
+func request(t *testing.T, method, url, body string, header ...string) testkit.Response {
 	t.Helper()
-	var rd io.Reader
-	if body != "" {
-		rd = strings.NewReader(body)
-	}
-	req, err := http.NewRequest(method, url, rd)
-	require.NoError(t, err)
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	r := response{status: resp.StatusCode, header: resp.Header, raw: string(raw)}
-	require.NoError(t, json.Unmarshal(raw, &r.body), "body: %s", raw)
-	return r
+	return testkit.Do(t, method, url, body, header...)
 }
 
 func TestListReturnsItemsAndTotalInTheSuccessEnvelope(t *testing.T) {
@@ -84,12 +51,12 @@ func TestListReturnsItemsAndTotalInTheSuccessEnvelope(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/users", "")
 
-	assert.Equal(t, http.StatusOK, r.status)
-	assert.Equal(t, 0, r.body.Code)
-	assert.Equal(t, "OK", r.body.Message)
-	assert.NotEmpty(t, r.body.TraceID)
+	assert.Equal(t, http.StatusOK, r.Status)
+	assert.Equal(t, 0, r.Body.Code)
+	assert.Equal(t, "OK", r.Body.Message)
+	assert.NotEmpty(t, r.Body.TraceID)
 	var data map[string]any
-	require.NoError(t, json.Unmarshal(r.body.Data, &data))
+	require.NoError(t, json.Unmarshal(r.Body.Data, &data))
 	assert.Equal(t, map[string]any{"items": []any{}, "total": float64(0)}, data)
 }
 
@@ -98,28 +65,28 @@ func TestRegisteredErrorAnswersWithItsCodeMessageAndStatus(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/users/42", "")
 
-	assert.Equal(t, http.StatusNotFound, r.status)
-	assert.Equal(t, 110001, r.body.Code)
-	assert.Equal(t, "user not found", r.body.Message)
-	assert.Equal(t, "null", string(r.body.Data))
-	assert.NotEmpty(t, r.body.TraceID)
+	assert.Equal(t, http.StatusNotFound, r.Status)
+	assert.Equal(t, 110001, r.Body.Code)
+	assert.Equal(t, "user not found", r.Body.Message)
+	assert.Equal(t, "null", string(r.Body.Data))
+	assert.NotEmpty(t, r.Body.TraceID)
 }
 
 func TestCreatedUserIsListedAndFetched(t *testing.T) {
 	_, base := startHTTP(t, nil)
 
 	created := request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
-	require.Equal(t, http.StatusOK, created.status, created.raw)
+	require.Equal(t, http.StatusOK, created.Status, created.Raw)
 	var user struct{ ID, Name string }
-	require.NoError(t, json.Unmarshal(created.body.Data, &user))
+	require.NoError(t, json.Unmarshal(created.Body.Data, &user))
 	assert.Equal(t, "ada", user.Name)
 
 	got := request(t, http.MethodGet, base+"/users/"+user.ID, "")
-	assert.Equal(t, http.StatusOK, got.status)
-	assert.JSONEq(t, string(created.body.Data), string(got.body.Data))
+	assert.Equal(t, http.StatusOK, got.Status)
+	assert.JSONEq(t, string(created.Body.Data), string(got.Body.Data))
 
 	list := request(t, http.MethodGet, base+"/users", "")
-	assert.JSONEq(t, `{"items": [{"id": "`+user.ID+`", "name": "ada"}], "total": 1}`, string(list.body.Data))
+	assert.JSONEq(t, `{"items": [{"id": "`+user.ID+`", "name": "ada"}], "total": 1}`, string(list.Body.Data))
 }
 
 func TestBindFailureAnswersWithTheBindErrorEnvelope(t *testing.T) {
@@ -129,11 +96,11 @@ func TestBindFailureAnswersWithTheBindErrorEnvelope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := request(t, http.MethodPost, base+"/users", body)
 
-			assert.Equal(t, http.StatusBadRequest, r.status)
-			assert.Equal(t, 100002, r.body.Code)
-			assert.Equal(t, "invalid request parameters", r.body.Message)
-			assert.Equal(t, "null", string(r.body.Data))
-			assert.NotEmpty(t, r.body.TraceID)
+			assert.Equal(t, http.StatusBadRequest, r.Status)
+			assert.Equal(t, 100002, r.Body.Code)
+			assert.Equal(t, "invalid request parameters", r.Body.Message)
+			assert.Equal(t, "null", string(r.Body.Data))
+			assert.NotEmpty(t, r.Body.TraceID)
 		})
 	}
 }
@@ -152,12 +119,12 @@ func TestUnmatchedRouteAnswersWithTheFailureEnvelope(t *testing.T) {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
 			r := request(t, tt.method, base+tt.path, "")
 
-			assert.Equal(t, tt.status, r.status)
-			assert.Equal(t, tt.code, r.body.Code)
-			assert.Equal(t, tt.message, r.body.Message)
-			assert.Equal(t, "null", string(r.body.Data))
-			assert.NotEmpty(t, r.body.TraceID)
-			assert.Equal(t, r.body.TraceID, r.header.Get("X-Trace-Id"))
+			assert.Equal(t, tt.status, r.Status)
+			assert.Equal(t, tt.code, r.Body.Code)
+			assert.Equal(t, tt.message, r.Body.Message)
+			assert.Equal(t, "null", string(r.Body.Data))
+			assert.NotEmpty(t, r.Body.TraceID)
+			assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"))
 		})
 	}
 }
@@ -169,12 +136,12 @@ func TestUnregisteredErrorAnswersAsInternalWithoutDetails(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/demo/error", "")
 
-	assert.Equal(t, http.StatusInternalServerError, r.status)
-	assert.Equal(t, 100001, r.body.Code)
-	assert.Equal(t, "internal error", r.body.Message)
-	assert.Equal(t, "null", string(r.body.Data))
-	assert.NotContains(t, r.raw, "10.0.0.7")
-	lines := requestLogs(t, s, r.body.TraceID)
+	assert.Equal(t, http.StatusInternalServerError, r.Status)
+	assert.Equal(t, 100001, r.Body.Code)
+	assert.Equal(t, "internal error", r.Body.Message)
+	assert.Equal(t, "null", string(r.Body.Data))
+	assert.NotContains(t, r.Raw, "10.0.0.7")
+	lines := requestLogs(t, s, r.Body.TraceID)
 	require.Len(t, lines, 2)
 	assert.Equal(t, "request failed", lines[0].Msg)
 	assert.Contains(t, lines[0].raw, "10.0.0.7", "the details go to the log")
@@ -185,16 +152,16 @@ func TestPanicAnswersWithTheInternalErrorEnvelope(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/demo/panic", "")
 
-	assert.Equal(t, http.StatusInternalServerError, r.status)
-	assert.Equal(t, 100001, r.body.Code)
-	assert.Equal(t, "internal error", r.body.Message)
-	assert.Equal(t, "null", string(r.body.Data))
-	assert.NotEmpty(t, r.body.TraceID)
-	assert.Equal(t, r.body.TraceID, r.header.Get("X-Trace-Id"))
-	assert.NotContains(t, r.raw, "demo panic")
+	assert.Equal(t, http.StatusInternalServerError, r.Status)
+	assert.Equal(t, 100001, r.Body.Code)
+	assert.Equal(t, "internal error", r.Body.Message)
+	assert.Equal(t, "null", string(r.Body.Data))
+	assert.NotEmpty(t, r.Body.TraceID)
+	assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"))
+	assert.NotContains(t, r.Raw, "demo panic")
 	// The fixed chain runs recovery → tracing → access_log → metrics: the
 	// panic is logged with the trace ID and the access log records the 500.
-	lines := requestLogs(t, s, r.body.TraceID, "request failed")
+	lines := requestLogs(t, s, r.Body.TraceID, "request failed")
 	var msgs []string
 	for _, l := range lines {
 		msgs = append(msgs, l.Msg)
@@ -209,7 +176,7 @@ func TestPanicAnswersWithTheInternalErrorEnvelope(t *testing.T) {
 	assert.Equal(t, []string{"http request", "panic recovered", "request failed"}, msgs)
 
 	after := request(t, http.MethodGet, base+"/users", "")
-	assert.Equal(t, http.StatusOK, after.status, "the server keeps serving")
+	assert.Equal(t, http.StatusOK, after.Status, "the server keeps serving")
 }
 
 func TestDemoRoutesAreOffByDefault(t *testing.T) {
@@ -217,7 +184,7 @@ func TestDemoRoutesAreOffByDefault(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/demo/panic", "")
 
-	assert.Equal(t, http.StatusNotFound, r.status)
+	assert.Equal(t, http.StatusNotFound, r.Status)
 }
 
 // requestLogs reads log lines until the one with msg (the access log when
@@ -236,7 +203,7 @@ func requestLogs(t *testing.T, s *serving, traceID string, msg ...string) []logL
 		}
 	}
 	var lines []logLine
-	for _, l := range s.seen {
+	for _, l := range s.seen() {
 		if strings.Contains(l.raw, traceID) {
 			lines = append(lines, l)
 		}
@@ -252,8 +219,8 @@ func TestUpstreamTraceparentIsContinued(t *testing.T) {
 		t.Run(flags, func(t *testing.T) {
 			r := request(t, http.MethodGet, base+"/users/42", "", "traceparent", "00-"+upstream+"-00f067aa0ba902b7-"+flags)
 
-			assert.Equal(t, upstream, r.body.TraceID)
-			assert.Equal(t, upstream, r.header.Get("X-Trace-Id"))
+			assert.Equal(t, upstream, r.Body.TraceID)
+			assert.Equal(t, upstream, r.Header.Get("X-Trace-Id"))
 		})
 	}
 	lines := requestLogs(t, s, upstream)
@@ -274,12 +241,12 @@ func TestEveryRequestGetsItsOwnTraceIDWithoutTraceparent(t *testing.T) {
 		for range 2 {
 			r := request(t, http.MethodGet, base+"/users", "", header...)
 
-			assert.Regexp(t, `^[0-9a-f]{32}$`, r.body.TraceID)
-			assert.NotEqual(t, strings.Repeat("0", 32), r.body.TraceID)
-			assert.Equal(t, r.body.TraceID, r.header.Get("X-Trace-Id"))
-			assert.False(t, seen[r.body.TraceID], "trace IDs are unique")
-			seen[r.body.TraceID] = true
-			lines := requestLogs(t, s, r.body.TraceID)
+			assert.Regexp(t, `^[0-9a-f]{32}$`, r.Body.TraceID)
+			assert.NotEqual(t, strings.Repeat("0", 32), r.Body.TraceID)
+			assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"))
+			assert.False(t, seen[r.Body.TraceID], "trace IDs are unique")
+			seen[r.Body.TraceID] = true
+			lines := requestLogs(t, s, r.Body.TraceID)
 			assert.NotEmpty(t, lines)
 		}
 	}
@@ -290,11 +257,11 @@ func TestNoSeparateRequestID(t *testing.T) {
 
 	r := request(t, http.MethodGet, base+"/users", "")
 
-	assert.NotContains(t, strings.ToLower(r.raw), "request_id")
-	for name := range r.header {
+	assert.NotContains(t, strings.ToLower(r.Raw), "request_id")
+	for name := range r.Header {
 		assert.NotContains(t, strings.ToLower(name), "request-id")
 	}
-	for _, l := range requestLogs(t, s, r.body.TraceID) {
+	for _, l := range requestLogs(t, s, r.Body.TraceID) {
 		assert.NotContains(t, strings.ToLower(l.raw), "request_id")
 	}
 }
@@ -302,8 +269,8 @@ func TestNoSeparateRequestID(t *testing.T) {
 func TestStopFinishesRequestsInFlight(t *testing.T) {
 	s, base := startHTTP(t, demoRoutes)
 	type answer struct {
-		status int
-		body   envelope
+		Status int
+		Body   testkit.Envelope
 		err    error
 	}
 	done := make(chan answer, 1)
@@ -312,14 +279,14 @@ func TestStopFinishesRequestsInFlight(t *testing.T) {
 		resp, err := http.Get(base + "/demo/slow?wait=500ms")
 		if a.err = err; err == nil {
 			defer func() { _ = resp.Body.Close() }()
-			a.status = resp.StatusCode
-			a.err = json.NewDecoder(resp.Body).Decode(&a.body)
+			a.Status = resp.StatusCode
+			a.err = json.NewDecoder(resp.Body).Decode(&a.Body)
 		}
 		done <- a
 	}()
 	s.waitFor(t, "demo slow request waiting", "")
 
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "http")
 	_, err := http.Get(base + "/users")
 	require.Error(t, err, "no new connections once stopping")
@@ -327,9 +294,9 @@ func TestStopFinishesRequestsInFlight(t *testing.T) {
 	code, events := s.exit(t)
 
 	require.NoError(t, r.err, "the request in flight is answered")
-	assert.Equal(t, http.StatusOK, r.status)
-	assert.Equal(t, 0, r.body.Code)
-	assert.Equal(t, 0, code, s.stderr.String())
+	assert.Equal(t, http.StatusOK, r.Status)
+	assert.Equal(t, 0, r.Body.Code)
+	assert.Equal(t, 0, code, s.Stderr())
 	assert.Contains(t, events, "component stopped http")
 }
 
@@ -369,7 +336,7 @@ func TestServesHTTPSWhenTLSFilesAreSet(t *testing.T) {
 	resp, err := client.Get("https://" + f.Addr + "/users")
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
-	var body envelope
+	var body testkit.Envelope
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, 0, body.Code)
@@ -414,12 +381,12 @@ func selfSignedCert(t *testing.T) (certFile, keyFile string, pool *x509.CertPool
 func TestStdoutHoldsOnlyJSONLogLines(t *testing.T) {
 	s, base := startHTTP(t, nil)
 	r := request(t, http.MethodGet, base+"/users", "")
-	requestLogs(t, s, r.body.TraceID)
+	requestLogs(t, s, r.Body.TraceID)
 
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(syscall.SIGTERM))
 	_, _ = s.exit(t)
 
-	for _, l := range s.seen {
+	for _, l := range s.seen() {
 		assert.True(t, json.Valid([]byte(l.raw)), "not a JSON log line: %q", l.raw)
 	}
 }
@@ -448,7 +415,7 @@ func TestPathsGinWouldRedirectAnswerWithTheNotFoundEnvelope(t *testing.T) {
 			resp, raw := firstResponse(t, base+path)
 
 			assert.Equal(t, http.StatusNotFound, resp.StatusCode, raw)
-			var body envelope
+			var body testkit.Envelope
 			require.NoError(t, json.Unmarshal([]byte(raw), &body), raw)
 			assert.Equal(t, 100006, body.Code)
 			assert.Equal(t, "null", string(body.Data))
@@ -466,16 +433,16 @@ func TestJSONBodyMustBeOneCompleteDocument(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			r := request(t, http.MethodPost, base+"/users", body)
 
-			assert.Equal(t, http.StatusBadRequest, r.status)
-			assert.Equal(t, 100002, r.body.Code)
-			assert.Equal(t, "null", string(r.body.Data))
+			assert.Equal(t, http.StatusBadRequest, r.Status)
+			assert.Equal(t, 100002, r.Body.Code)
+			assert.Equal(t, "null", string(r.Body.Data))
 		})
 	}
 	list := request(t, http.MethodGet, base+"/users", "")
-	assert.JSONEq(t, `{"items": [], "total": 0}`, string(list.body.Data), "nothing was created")
+	assert.JSONEq(t, `{"items": [], "total": 0}`, string(list.Body.Data), "nothing was created")
 
 	r := request(t, http.MethodPost, base+"/users", "{\"name\":\"Ada\"} \n\t ")
-	assert.Equal(t, http.StatusOK, r.status, "trailing whitespace is fine")
+	assert.Equal(t, http.StatusOK, r.Status, "trailing whitespace is fine")
 }
 
 func TestFailureAfterTheResponseIsWrittenOnlyLogs(t *testing.T) {

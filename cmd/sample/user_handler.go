@@ -15,6 +15,8 @@ func (h *userHandler) routes(r gin.IRouter) {
 	r.GET("/users", h.list)
 	r.GET("/users/:id", h.get)
 	r.POST("/users", h.create)
+	r.PUT("/users/:id", h.update)
+	r.DELETE("/users/:id", h.delete)
 }
 
 func (h *userHandler) list(c *gin.Context) {
@@ -35,12 +37,12 @@ func (h *userHandler) get(c *gin.Context) {
 	httpx.OK(c, user)
 }
 
-type createUserRequest struct {
+type userRequest struct {
 	Name string `json:"name" binding:"required"`
 }
 
 func (h *userHandler) create(c *gin.Context) {
-	var req createUserRequest
+	var req userRequest
 	if err := httpx.Bind(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
@@ -51,4 +53,26 @@ func (h *userHandler) create(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, user)
+}
+
+func (h *userHandler) update(c *gin.Context) {
+	var req userRequest
+	if err := httpx.Bind(c, &req); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	user, err := h.svc.Update(c.Request.Context(), c.Param("id"), UpdateUser(req))
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.OK(c, user)
+}
+
+func (h *userHandler) delete(c *gin.Context) {
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.OK(c, nil)
 }

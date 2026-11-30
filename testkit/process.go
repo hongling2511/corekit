@@ -1,0 +1,190 @@
+package testkit
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// WaitTimeout bounds Process.WaitFor and Process.Exit.
+const WaitTimeout = 10 * time.Second
+
+// Result is the outcome of a program run to completion.
+type Result struct {
+	Code           int
+	Stdout, Stderr string
+}
+
+// Run runs binary with args in a fresh directory, with a clean environment
+// (PATH and a fresh HOME) plus env, and waits for it to exit.
+func Run(t testing.TB, binary string, env []string, args ...string) Result {
+	t.Helper()
+	cmd := command(t, binary, env, args)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	code, err := exitCode(cmd.Run())
+	if err != nil {
+		t.Fatalf("run %s: %v", binary, err)
+	}
+	return Result{Code: code, Stdout: stdout.String(), Stderr: stderr.String()}
+}
+
+func command(t testing.TB, binary string, env, args []string) *exec.Cmd {
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
+	return cmd
+}
+
+// exitCode returns the exit code err reports (-1 for a signal), or err when
+// the program could not run.
+func exitCode(err error) (int, error) {
+	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), nil
+	}
+	return 0, err
+}
+
+// Line is one line a Process wrote to stdout, with its fields when it is a
+// JSON object, such as a JSON log record.
+type Line struct {
+	Raw    string
+	Fields map[string]any
+}
+
+// String returns the field key as a string, or "" when it is not one.
+func (l Line) String(key string) string {
+	s, _ := l.Fields[key].(string)
+	return s
+}
+
+// Process is a long-running program under test, such as a server, whose
+// stdout is read line by line.
+type Process struct {
+	cmd    *exec.Cmd
+	lines  chan Line  // stdout lines; closed at EOF
+	waited chan error // the result of cmd.Wait, once stdout is closed
+	stderr *lockedBuffer
+	seen   []Line
+}
+
+// Start starts binary as Run does, without waiting for it. The process is
+// killed when t ends.
+func Start(t testing.TB, binary string, env []string, args ...string) *Process {
+	t.Helper()
+	cmd := command(t, binary, env, args)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Process{cmd: cmd, lines: make(chan Line, 100), waited: make(chan error, 1), stderr: &lockedBuffer{}}
+	cmd.Stderr = p.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", binary, err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		for range p.lines { // drain so the reader ends and Wait reaps the process
+		}
+	})
+	go func() {
+		defer close(p.lines)
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			l := Line{Raw: sc.Text()}
+			_ = json.Unmarshal(sc.Bytes(), &l.Fields)
+			p.lines <- l
+		}
+		_, _ = io.Copy(io.Discard, stdout)
+		p.waited <- cmd.Wait() // Wait only after stdout is fully read
+	}()
+	return p
+}
+
+// WaitFor reads stdout lines until one matches and returns it. It fails t
+// when the process exits first or no line matches within WaitTimeout.
+func (p *Process) WaitFor(t testing.TB, match func(Line) bool) Line {
+	t.Helper()
+	timeout := time.After(WaitTimeout)
+	for {
+		select {
+		case l, ok := <-p.lines:
+			if !ok {
+				t.Fatalf("the process exited before writing the line waited for; stderr: %s", p.stderr)
+			}
+			p.seen = append(p.seen, l)
+			if match(l) {
+				return l
+			}
+		case <-timeout:
+			t.Fatalf("the process did not write the line waited for within %s", WaitTimeout)
+		}
+	}
+}
+
+// Seen returns the stdout lines read so far by WaitFor and Exit.
+func (p *Process) Seen() []Line { return p.seen }
+
+// Signal sends sig to the process.
+func (p *Process) Signal(sig os.Signal) error { return p.cmd.Process.Signal(sig) }
+
+// Stderr returns what the process has written to stderr so far.
+func (p *Process) Stderr() string { return p.stderr.String() }
+
+// Exit reads the remaining stdout lines, waits for the process to exit and
+// returns its exit code, -1 when a signal ended it. It fails t when the
+// process does not exit within WaitTimeout.
+func (p *Process) Exit(t testing.TB) int {
+	t.Helper()
+	timeout := time.After(WaitTimeout)
+	for lines := p.lines; lines != nil; {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				lines = nil
+				break
+			}
+			p.seen = append(p.seen, l)
+		case <-timeout:
+			t.Fatal("the process did not exit")
+		}
+	}
+	var err error
+	select {
+	case err = <-p.waited:
+	case <-timeout:
+		t.Fatal("the process did not exit")
+	}
+	code, err := exitCode(err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+// lockedBuffer is a strings.Builder safe to read while the process writes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}

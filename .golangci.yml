@@ -59,6 +59,54 @@ linters:
           deny:
             - pkg: github.com/prometheus/
               desc: Prometheus is used only in obs; record through obs.Metrics
+        # gorm stays in db and in the sample's data layer, which implements its store over it.
+        gorm-only-in-db:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/db/**"
+            - "!${config-path}/cmd/sample/**"
+          deny:
+            - pkg: gorm.io/
+              desc: gorm is used only in db and in store implementations
+        # goose stays in db, which runs the migrations (db.Migrate).
+        goose-only-in-db:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/db/**"
+          deny:
+            - pkg: github.com/pressly/goose
+              desc: goose is used only in db; migrate with db.Migrate
+        # testcontainers stays in testkit, whose API exposes none of its types.
+        testcontainers-only-in-testkit:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/testkit/**"
+          deny:
+            - pkg: github.com/testcontainers/
+              desc: testcontainers is used only in testkit; start MySQL with testkit.StartMySQL
+        # testkit is test support: only tests import it.
+        testkit-only-in-tests:
+          list-mode: lax
+          files:
+            - $all
+            - "!$test"
+            - "!${config-path}/testkit/**"
+          deny:
+            - pkg: github.com/hongling2511/corekit/testkit
+              desc: testkit is imported only by tests
+        # The sample's service layer reaches users through its store interface, not the database.
+        sample-service-no-db:
+          list-mode: lax
+          files:
+            - "${config-path}/cmd/sample/user_service.go"
+          deny:
+            - pkg: gorm.io/
+              desc: the service layer depends on the userStore interface
+            - pkg: github.com/hongling2511/corekit/db
+              desc: the service layer depends on the userStore interface
         # gin.Context stops at the handler: the sample's service layer knows nothing of HTTP.
         sample-service-no-http:
           list-mode: lax
