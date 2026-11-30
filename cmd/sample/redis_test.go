@@ -1,11 +1,14 @@
 package main_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -183,7 +186,7 @@ func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
 	var ada user
 	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name":"ada"}`), &ada)
 
-	r := getUser(t, base, ada.ID) // a cache miss: GET, the database, then SET
+	r := getUser(t, base, ada.ID) // a cache miss: MGET, the database, then the fill script
 	testkit.AssertOK(t, r, nil)
 	status, _ := get(t, admin+"/readyz") // pings Redis outside any request
 	require.Equal(t, http.StatusOK, status)
@@ -214,7 +217,7 @@ func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
 			assert.Equal(t, uint64(3), sp.kind, "%s is a client span", sp.name)
 		}
 	}
-	assert.ElementsMatch(t, []string{"redis GET", "db.query", "redis SET"}, children)
+	assert.ElementsMatch(t, []string{"redis MGET", "db.query", "redis EVAL"}, children)
 }
 
 func TestUserReadsFallBackToTheDatabaseWhenRedisIsDown(t *testing.T) {
@@ -290,4 +293,132 @@ func TestReadyzFailsInTimeWhenRedisNeverAnswers(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 	assert.Contains(t, body, "redis: ")
 	assert.Less(t, time.Since(began), 2*time.Second, "the probe ends at the readiness timeout")
+}
+
+// fillGate is a TCP proxy in front of Redis that holds the first command
+// writing the cache entry key (a SET or a script) until released, so a
+// test can change the user while a cache fill is on its way.
+type fillGate struct {
+	addr    string
+	held    chan struct{} // closed once the fill is held
+	release func()
+}
+
+func startFillGate(t *testing.T, target, key string) *fillGate {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	released := make(chan struct{})
+	g := &fillGate{addr: ln.Addr().String(), held: make(chan struct{}), release: sync.OnceFunc(func() { close(released) })}
+	var once sync.Once
+	match := func(b []byte) bool {
+		b = bytes.ToUpper(b)
+		return bytes.Contains(b, []byte(strings.ToUpper(key)+"\r\n")) &&
+			(bytes.Contains(b, []byte("\r\nSET\r\n")) || bytes.Contains(b, []byte("\r\nEVAL\r\n")))
+	}
+	var conns sync.WaitGroup
+	t.Cleanup(func() {
+		g.release()
+		_ = ln.Close()
+		conns.Wait()
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			s, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			conns.Add(2)
+			go func() {
+				defer conns.Done()
+				_, _ = io.Copy(c, s)
+				_ = c.Close()
+			}()
+			go func() {
+				defer conns.Done()
+				defer func() { _ = s.Close() }()
+				buf := make([]byte, 64<<10)
+				for {
+					n, err := c.Read(buf)
+					if n > 0 {
+						hold := false
+						if match(buf[:n]) {
+							once.Do(func() { hold = true })
+						}
+						if hold {
+							close(g.held)
+							<-released
+						}
+						if _, err := s.Write(buf[:n]); err != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return g
+}
+
+func TestALateCacheFillDoesNotReviveAChangedUser(t *testing.T) {
+	// A reads ada from the database and is about to cache her when B, a
+	// replica on the same database and Redis, changes her: A's fill must
+	// not bring the old ada back.
+	for _, tt := range []struct {
+		name, method, body string
+		check              func(t *testing.T, r testkit.Response)
+	}{
+		{"delete", http.MethodDelete, "", func(t *testing.T, r testkit.Response) {
+			testkit.AssertFail(t, r, http.StatusNotFound, 110001, "user not found")
+		}},
+		{"update", http.MethodPut, `{"name":"ada lovelace"}`, func(t *testing.T, r testkit.Response) {
+			var got user
+			testkit.AssertOK(t, r, &got)
+			assert.Equal(t, "ada lovelace", got.Name)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := testkit.StartRedis(t.Context(), t)
+			rdb := redisClient(t, srv)
+			dsn := migratedDatabase(t)
+			gate := startFillGate(t, srv.Addr(), "sample:user:1")
+			_, a := startHTTP(t, nil, "--db.dsn="+dsn, "--redis.addr="+gate.addr)
+			_, b := startHTTP(t, nil, "--db.dsn="+dsn, "--redis.addr="+srv.Addr())
+			var ada user
+			testkit.AssertOK(t, request(t, http.MethodPost, b+"/users", `{"name":"ada"}`), &ada)
+			require.Equal(t, "1", ada.ID)
+
+			read := make(chan int, 1)
+			go func() {
+				resp, err := http.Get(a + "/users/1")
+				if err != nil {
+					read <- 0
+					return
+				}
+				_ = resp.Body.Close()
+				read <- resp.StatusCode
+			}()
+			select {
+			case <-gate.held:
+			case <-time.After(10 * time.Second):
+				t.Fatal("A never filled the cache")
+			}
+			testkit.AssertOK(t, request(t, tt.method, b+"/users/1", tt.body), nil)
+			gate.release()
+			require.Equal(t, http.StatusOK, <-read, "A's read, of the old ada")
+
+			tt.check(t, getUser(t, b, "1"))
+			if tt.name == "delete" {
+				assert.Empty(t, cachedUser(t, rdb, "1"), "no entry for the deleted user")
+			}
+		})
+	}
 }

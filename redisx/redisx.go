@@ -68,8 +68,8 @@ type Tracer interface {
 
 // New returns a client configured by opts whose calls are spans started
 // with tracer: "redis GET", "redis SET", and so on, "redis PIPELINE" for a
-// pipeline. It does not connect: connections are opened on first use.
-// Every call honours its context's deadline and cancellation. Close the
+// pipeline, except the readiness check Ping. It does not connect:
+// connections are opened on first use. Every call honours its context's deadline and cancellation. Close the
 // client once the program is done with it.
 func New(opts *Options, tracer Tracer) *redis.Client {
 	c := redis.NewClient(&redis.Options{
@@ -90,6 +90,9 @@ func (tracingHook) DialHook(next redis.DialHook) redis.DialHook { return next }
 
 func (h tracingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if ctx.Value(untracedKey{}) != nil {
+			return next(ctx, cmd)
+		}
 		op := strings.ToUpper(cmd.Name())
 		ctx, end := h.tracer.StartClientSpan(ctx, "redis "+op)
 		err := next(ctx, cmd)
@@ -120,8 +123,12 @@ func callErr(err error) error {
 	return err
 }
 
+// untracedKey marks a context whose calls are not traced.
+type untracedKey struct{}
+
 // Ping reports whether the server of client answers within ctx; register
-// it as the "redis" readiness check.
+// it as the "redis" readiness check. It is not traced: every probe would
+// otherwise start a trace of its own.
 func Ping(ctx context.Context, client *redis.Client) error {
-	return client.Ping(ctx).Err()
+	return client.Ping(context.WithValue(ctx, untracedKey{}, true)).Err()
 }
