@@ -171,6 +171,10 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"db.conn_max_lifetime":    float64(time.Hour),
 		"db.conn_max_idle_time":   float64(10 * time.Minute),
 		"db.slow_threshold":       float64(200 * time.Millisecond),
+		"redis.addr":              "",
+		"redis.password":          "",
+		"redis.db":                float64(0),
+		"redis.pool_size":         float64(0),
 		"token":                   "",
 		"labels":                  nil,
 		// No optional middleware is enabled; the built-ins' parameters have defaults.
