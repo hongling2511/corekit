@@ -11,16 +11,20 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/hongling2511/corekit/app"
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
+	"github.com/hongling2511/corekit/redisx"
 )
 
 // `serve` runs the management server, the HTTP server and, after them, a
-// placeholder component; the users live in the database db.dsn names. Environment variables read by serve alone make the
+// placeholder component; the users live in the database db.dsn names.
+// With redis.addr set, user reads go through a Redis cache and /readyz
+// checks Redis. Environment variables read by serve alone make the
 // placeholder demonstrate the shutdown behaviour and add demo readiness
 // checks; they are not configuration keys.
 const (
@@ -96,7 +100,14 @@ func serveCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
-			users := &userHandler{svc: newUserService(newUserDBStore(database))}
+			var store userStore = newUserDBStore(database)
+			var cache *redis.Client
+			if opts.Redis.Addr != "" {
+				cache = redisx.New(&opts.Redis, tracer)
+				defer func() { _ = cache.Close() }()
+				store = newCachedUserStore(store, cache)
+			}
+			users := &userHandler{svc: newUserService(store)}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
 				users.routes(r)
@@ -109,6 +120,9 @@ func serveCommand(opts *Options) app.Command {
 			// spans are flushed after them, all within shutdown.timeout.
 			admin := obs.NewAdmin(&opts.Admin, metrics)
 			admin.AddReadinessCheck("db", func(ctx context.Context) error { return db.Ping(ctx, database) })
+			if cache != nil {
+				admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, cache) })
+			}
 			for _, c := range checks {
 				admin.AddReadinessCheck(c.name, c.check)
 			}

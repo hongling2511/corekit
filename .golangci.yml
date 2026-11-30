@@ -78,7 +78,18 @@ linters:
           deny:
             - pkg: github.com/pressly/goose
               desc: goose is used only in db; migrate with db.Migrate
-        # testcontainers stays in testkit, whose API exposes none of its types.
+        # go-redis stays in redisx, which builds the client, and the code that uses
+        # that client: the sample and its tests.
+        go-redis-only-in-redisx:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/redisx/**"
+            - "!${config-path}/cmd/sample/**"
+          deny:
+            - pkg: github.com/redis/go-redis/
+              desc: go-redis is used only in redisx and the code using the client it builds; take a *redis.Client from redisx.New
+        # testcontainers stays in testkit, which starts the containers; tests take an address from it.
         testcontainers-only-in-testkit:
           list-mode: lax
           files:
