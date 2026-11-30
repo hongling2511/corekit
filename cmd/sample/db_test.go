@@ -11,43 +11,89 @@ import (
 	"syscall"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql" // the driver of query
+	_ "github.com/go-sql-driver/mysql" // drivers of query
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/hongling2511/corekit/testkit"
 )
 
+// dbServer is a database server in a container: a testkit.MySQL or a testkit.Postgres.
+type dbServer interface {
+	NewDatabase(ctx context.Context, t testing.TB) string
+	Stop(ctx context.Context) error
+	Terminate(ctx context.Context) error
+}
+
+// driver is a database the sample runs on, with a server of it the tests
+// share, started on first use.
+type driver struct {
+	name      string // the value of db.driver
+	sqlDriver string // the database/sql driver query uses
+	start     func(context.Context) (dbServer, error)
+
+	once   sync.Once
+	server dbServer // terminated by TestMain
+	err    error
+}
+
 var (
-	mysqlOnce   sync.Once
-	sharedMySQL *testkit.MySQL // terminated by TestMain
-	mysqlErr    error
+	mysqlDriver = &driver{name: "mysql", sqlDriver: "mysql", start: func(ctx context.Context) (dbServer, error) {
+		return testkit.StartMySQL(ctx)
+	}}
+	postgresDriver = &driver{name: "postgres", sqlDriver: "pgx", start: func(ctx context.Context) (dbServer, error) {
+		return testkit.StartPostgres(ctx)
+	}}
+	drivers = []*driver{mysqlDriver, postgresDriver}
 )
 
-// newDatabase returns the DSN of a fresh, empty database on a MySQL server
-// the tests share, started on first use.
-func newDatabase(t *testing.T) string {
+// forEachDriver runs f as a subtest on each database the sample supports.
+func forEachDriver(t *testing.T, f func(t *testing.T, d *driver)) {
 	t.Helper()
-	mysqlOnce.Do(func() { sharedMySQL, mysqlErr = testkit.StartMySQL(context.Background()) })
-	require.NoError(t, mysqlErr, "start MySQL (needs Docker)")
-	return sharedMySQL.NewDatabase(t.Context(), t)
+	for _, d := range drivers {
+		t.Run(d.name, func(t *testing.T) { f(t, d) })
+	}
+}
+
+// startServer starts a server of d's database of its own, for a test that
+// stops it, terminated when t ends.
+func (d *driver) startServer(t *testing.T) dbServer {
+	t.Helper()
+	srv, err := d.start(context.Background())
+	require.NoError(t, err, "start %s (needs Docker)", d.name)
+	t.Cleanup(func() { _ = srv.Terminate(context.Background()) })
+	return srv
+}
+
+// newDatabase returns the DSN of a fresh, empty database on the shared server.
+func (d *driver) newDatabase(t *testing.T) string {
+	t.Helper()
+	d.once.Do(func() { d.server, d.err = d.start(context.Background()) })
+	require.NoError(t, d.err, "start %s (needs Docker)", d.name)
+	return d.server.NewDatabase(t.Context(), t)
 }
 
 // migratedDatabase returns the DSN of a fresh database that `sample
 // migrate` has brought to the latest version.
-func migratedDatabase(t *testing.T) string {
+func (d *driver) migratedDatabase(t *testing.T) string {
 	t.Helper()
-	dsn := newDatabase(t)
-	r := run(t, nil, "migrate", "--db.dsn="+dsn)
+	dsn := d.newDatabase(t)
+	r := run(t, nil, append([]string{"migrate"}, d.args(dsn)...)...)
 	require.Equal(t, 0, r.code, r.stderr)
 	return dsn
 }
 
+// args returns the flags that point the sample at the database dsn names.
+func (d *driver) args(dsn string) []string {
+	return []string{"--db.driver=" + d.name, "--db.dsn=" + dsn}
+}
+
 // latestMigration returns the version of the newest migration file the
-// sample embeds: the number its name starts with.
-func latestMigration(t *testing.T) int {
+// sample embeds for d: the number its name starts with.
+func (d *driver) latestMigration(t *testing.T) int {
 	t.Helper()
-	files, err := filepath.Glob("migrations/*.sql")
+	files, err := filepath.Glob(filepath.Join("migrations", d.name, "*.sql"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	latest := 0
@@ -60,9 +106,9 @@ func latestMigration(t *testing.T) int {
 }
 
 // query runs a query on the database dsn names and returns its single value.
-func query(t *testing.T, dsn, q string) string {
+func (d *driver) query(t *testing.T, dsn, q string) string {
 	t.Helper()
-	conn, err := sql.Open("mysql", dsn)
+	conn, err := sql.Open(d.sqlDriver, dsn)
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	var v sql.NullString
@@ -70,36 +116,45 @@ func query(t *testing.T, dsn, q string) string {
 	return v.String
 }
 
+// migratedDatabase returns the DSN of a fresh MySQL database that `sample
+// migrate` has brought to the latest version.
+func migratedDatabase(t *testing.T) string { return mysqlDriver.migratedDatabase(t) }
+
 func TestMigrateBringsTheDatabaseToTheLatestVersion(t *testing.T) {
-	dsn := newDatabase(t)
-	latest := strconv.Itoa(latestMigration(t))
+	forEachDriver(t, func(t *testing.T, d *driver) {
+		dsn := d.newDatabase(t)
+		latest := strconv.Itoa(d.latestMigration(t))
+		migrate := append([]string{"migrate"}, d.args(dsn)...)
 
-	r := run(t, nil, "migrate", "--db.dsn="+dsn)
-
-	require.Equal(t, 0, r.code, r.stderr)
-	assert.Equal(t, latest, query(t, dsn, "SELECT MAX(version_id) FROM goose_db_version"))
-	assert.Equal(t, "0", query(t, dsn, "SELECT COUNT(*) FROM users"), "the users table exists")
-	assert.Contains(t, r.stdout, `"msg":"migration applied"`)
-	assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest)
-	assert.Contains(t, r.stdout, `"msg":"starting"`, "migrate runs the same start-up pipeline")
-	assert.NotContains(t, r.stdout+r.stderr, dsn, "the DSN, with its password, is redacted")
-
-	t.Run("again, it applies nothing", func(t *testing.T) {
-		r := run(t, nil, "migrate", "--db.dsn="+dsn)
+		r := run(t, nil, migrate...)
 
 		require.Equal(t, 0, r.code, r.stderr)
-		assert.NotContains(t, r.stdout, `"msg":"migration applied"`)
-		assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest+`,"applied":0`)
+		assert.Equal(t, latest, d.query(t, dsn, "SELECT MAX(version_id) FROM goose_db_version"))
+		assert.Equal(t, "0", d.query(t, dsn, "SELECT COUNT(*) FROM users"), "the users table exists")
+		assert.Contains(t, r.stdout, `"msg":"migration applied"`)
+		assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest)
+		assert.Contains(t, r.stdout, `"msg":"starting"`, "migrate runs the same start-up pipeline")
+		assert.NotContains(t, r.stdout+r.stderr, dsn, "the DSN, with its password, is redacted")
+
+		t.Run("again, it applies nothing", func(t *testing.T) {
+			r := run(t, nil, migrate...)
+
+			require.Equal(t, 0, r.code, r.stderr)
+			assert.NotContains(t, r.stdout, `"msg":"migration applied"`)
+			assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest+`,"applied":0`)
+		})
 	})
 }
 
 func TestMigrateFailsWithoutAReachableDatabase(t *testing.T) {
-	for _, tt := range []struct{ desc, dsn, want string }{
-		{desc: "no DSN", want: "db.dsn: must not be empty"},
-		{desc: "nothing listening", dsn: "root:pw@tcp(127.0.0.1:1)/app", want: "migrate"},
+	for _, tt := range []struct{ desc, driver, dsn, want string }{
+		{desc: "no DSN", driver: "mysql", want: "db.dsn: must not be empty"},
+		{desc: "no PostgreSQL DSN", driver: "postgres", want: "db.dsn: must not be empty"},
+		{desc: "nothing listening", driver: "mysql", dsn: "root:pw@tcp(127.0.0.1:1)/app", want: "migrate"},
+		{desc: "no PostgreSQL listening", driver: "postgres", dsn: "postgres://root:pw@127.0.0.1:1/app", want: "migrate"},
 	} {
 		t.Run(tt.desc, func(t *testing.T) {
-			r := run(t, nil, "migrate", "--db.dsn="+tt.dsn)
+			r := run(t, nil, "migrate", "--db.driver="+tt.driver, "--db.dsn="+tt.dsn)
 
 			assert.NotEqual(t, 0, r.code)
 			assert.Contains(t, r.stderr, tt.want)
@@ -109,64 +164,100 @@ func TestMigrateFailsWithoutAReachableDatabase(t *testing.T) {
 }
 
 func TestInvalidDatabaseOptionsAreRejected(t *testing.T) {
-	for _, tt := range []struct{ arg, want string }{
-		{"--db.dsn=not a dsn", "db.dsn: invalid MySQL data source name"},
-		{"--db.max_open_conns=-1", "db.max_open_conns"},
-		{"--db.max_idle_conns=-1", "db.max_idle_conns"},
-		{"--db.conn_max_lifetime=-1s", "db.conn_max_lifetime"},
-		{"--db.conn_max_idle_time=-1s", "db.conn_max_idle_time"},
-		{"--db.slow_threshold=0s", "db.slow_threshold"},
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--db.dsn=not a dsn"}, "db.dsn: invalid MySQL data source name"},
+		{[]string{"--db.driver=postgres", "--db.dsn=not a dsn"}, "db.dsn: invalid PostgreSQL data source name"},
+		{[]string{"--db.driver=postgres", "--db.dsn=root:s3cr3t@tcp(db:3306)/app"}, "db.dsn: invalid PostgreSQL data source name"},
+		{[]string{"--db.driver=postgres", "--db.dsn=postgres://root:s3cr3t@db:notaport/app"}, "db.dsn: invalid PostgreSQL data source name"},
+		{[]string{"--db.max_open_conns=-1"}, "db.max_open_conns"},
+		{[]string{"--db.max_idle_conns=-1"}, "db.max_idle_conns"},
+		{[]string{"--db.conn_max_lifetime=-1s"}, "db.conn_max_lifetime"},
+		{[]string{"--db.conn_max_idle_time=-1s"}, "db.conn_max_idle_time"},
+		{[]string{"--db.slow_threshold=0s"}, "db.slow_threshold"},
 	} {
-		t.Run(tt.arg, func(t *testing.T) {
-			r := run(t, nil, "version", tt.arg)
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			r := run(t, nil, append([]string{"version"}, tt.args...)...)
 
 			assert.NotEqual(t, 0, r.code)
 			assert.Contains(t, r.stderr, tt.want)
+			assert.NotContains(t, r.stderr, "s3cr3t", "the DSN, with its password, is not printed")
 			assert.Empty(t, r.stdout, "the subcommand must not run")
 		})
 	}
 }
 
+func TestAnUnsupportedDriverIsRejectedBeforeAnySubcommandRuns(t *testing.T) {
+	const want = `db.driver: invalid value "sqlite", want mysql or postgres`
+	for _, args := range [][]string{{"serve"}, {"migrate"}, {"config", "print"}, {"version"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			r := run(t, nil, append(args, "--db.driver=sqlite", "--db.dsn=file:app.db")...)
+
+			assert.NotEqual(t, 0, r.code)
+			assert.Contains(t, r.stderr, want)
+			assert.Empty(t, r.stdout, "the subcommand must not run")
+		})
+	}
+	t.Run("from the environment", func(t *testing.T) {
+		r := run(t, []string{"SAMPLE_DB_DRIVER=sqlite"}, "version")
+
+		assert.NotEqual(t, 0, r.code)
+		assert.Contains(t, r.stderr, want)
+	})
+}
+
 func TestTheDSNIsASecret(t *testing.T) {
-	const dsn = "app:s3cr3t-pw@tcp(db:3306)/app"
+	for _, tt := range []struct{ driver, dsn string }{
+		{"mysql", "app:s3cr3t-pw@tcp(db:3306)/app"},
+		{"postgres", "postgres://app:s3cr3t-pw@db:5432/app"},
+	} {
+		t.Run(tt.driver, func(t *testing.T) {
+			args := []string{"--db.driver=" + tt.driver, "--db.dsn=" + tt.dsn}
 
-	got := printedConfig(t, nil, "--db.dsn="+dsn)
+			got := printedConfig(t, nil, args...)
 
-	assert.Equal(t, "******", got["db.dsn"])
-	r := run(t, nil, "version", "--db.dsn="+dsn)
-	assert.NotContains(t, r.stdout+r.stderr, "s3cr3t-pw")
+			assert.Equal(t, "******", got["db.dsn"])
+			assert.Equal(t, tt.driver, got["db.driver"])
+			r := run(t, nil, append([]string{"version"}, args...)...)
+			assert.NotContains(t, r.stdout+r.stderr, "s3cr3t-pw")
+		})
+	}
 }
 
 func TestUsersAreKeptInTheDatabase(t *testing.T) {
-	dsn := migratedDatabase(t)
-	s, base := startHTTP(t, nil, "--db.dsn="+dsn)
+	forEachDriver(t, func(t *testing.T, d *driver) {
+		dsn := d.migratedDatabase(t)
+		s, base := startHTTP(t, nil, d.args(dsn)...)
 
-	var ada, bob, renamed struct{ ID, Name string }
-	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
-	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "bob"}`), &bob)
-	testkit.AssertOK(t, request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name": "ada lovelace"}`), &renamed)
-	testkit.AssertOK(t, request(t, http.MethodDelete, base+"/users/"+bob.ID, ""), nil)
+		var ada, bob, renamed struct{ ID, Name string }
+		testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
+		testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "bob"}`), &bob)
+		testkit.AssertOK(t, request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name": "ada lovelace"}`), &renamed)
+		testkit.AssertOK(t, request(t, http.MethodDelete, base+"/users/"+bob.ID, ""), nil)
 
-	assert.Equal(t, "ada lovelace", renamed.Name)
-	assert.Equal(t, ada.ID, renamed.ID)
-	assert.Equal(t, "1", query(t, dsn, "SELECT COUNT(*) FROM users"))
-	assert.Equal(t, "ada lovelace", query(t, dsn, "SELECT name FROM users WHERE id = "+ada.ID))
+		assert.Equal(t, "ada lovelace", renamed.Name)
+		assert.Equal(t, ada.ID, renamed.ID)
+		assert.Equal(t, "1", d.query(t, dsn, "SELECT COUNT(*) FROM users"))
+		assert.Equal(t, "ada lovelace", d.query(t, dsn, "SELECT name FROM users WHERE id = "+ada.ID))
 
-	// A new process on the same database finds the users where the last left them.
-	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
-	code, _ := s.exit(t)
-	require.Equal(t, 0, code, s.Stderr())
-	_, base = startHTTP(t, nil, "--db.dsn="+dsn)
-	var list struct {
-		Items []struct{ ID, Name string }
-		Total int
-	}
-	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users", ""), &list)
-	assert.Equal(t, 1, list.Total)
-	assert.Equal(t, []struct{ ID, Name string }{{ada.ID, "ada lovelace"}}, list.Items)
-	var got struct{ ID, Name string }
-	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/"+ada.ID, ""), &got)
-	assert.Equal(t, "ada lovelace", got.Name)
+		// A new process on the same database finds the users where the last left them.
+		require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
+		code, _ := s.exit(t)
+		require.Equal(t, 0, code, s.Stderr())
+		_, base = startHTTP(t, nil, d.args(dsn)...)
+		var list struct {
+			Items []struct{ ID, Name string }
+			Total int
+		}
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/users", ""), &list)
+		assert.Equal(t, 1, list.Total)
+		assert.Equal(t, []struct{ ID, Name string }{{ada.ID, "ada lovelace"}}, list.Items)
+		var got struct{ ID, Name string }
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/"+ada.ID, ""), &got)
+		assert.Equal(t, "ada lovelace", got.Name)
+	})
 }
 
 func TestMissingUsersAnswerNotFound(t *testing.T) {
@@ -186,123 +277,175 @@ func TestMissingUsersAnswerNotFound(t *testing.T) {
 }
 
 func TestDatabaseErrorsAnswerWithTheDatabaseCodeAndNoSQL(t *testing.T) {
-	// A database never migrated has no users table: every user call fails.
-	s, base := startHTTP(t, nil, "--db.dsn="+newDatabase(t))
+	for _, tt := range []struct {
+		d     *driver
+		cause string   // what the driver says of the missing table, in the log
+		leaks []string // what the driver says, never in the response
+	}{
+		{mysqlDriver, "1146", []string{"Error 1146", "doesn't exist"}},
+		{postgresDriver, "42P01", []string{"42P01", "does not exist", "relation"}},
+	} {
+		t.Run(tt.d.name, func(t *testing.T) {
+			// A database never migrated has no users table: every user call fails.
+			s, base := startHTTP(t, nil, tt.d.args(tt.d.newDatabase(t))...)
 
-	r := request(t, http.MethodGet, base+"/users", "")
+			r := request(t, http.MethodGet, base+"/users", "")
 
-	testkit.AssertFail(t, r, http.StatusInternalServerError, 100005, "database error")
-	for _, leak := range []string{"users", "SELECT", "Error 1146", "doesn't exist", "test_"} {
-		assert.NotContains(t, r.Raw, leak, "no SQL detail in the response")
+			testkit.AssertFail(t, r, http.StatusInternalServerError, 100005, "database error")
+			for _, leak := range append([]string{"users", "SELECT", "test_"}, tt.leaks...) {
+				assert.NotContains(t, r.Raw, leak, "no SQL detail in the response")
+			}
+			failed := requestLogs(t, s, r.Body.TraceID, "request failed")
+			var details string
+			for _, l := range failed {
+				details += l.raw
+			}
+			assert.Contains(t, details, tt.cause, "the details go to the log")
+		})
 	}
-	failed := requestLogs(t, s, r.Body.TraceID, "request failed")
-	var details string
-	for _, l := range failed {
-		details += l.raw
-	}
-	assert.Contains(t, details, "1146", "the details go to the log")
 }
 
 func TestReadyzFailsWhenTheDatabaseStopsWhileLivezStaysUp(t *testing.T) {
-	// A server of its own, to stop without disturbing the other tests.
-	ctx := context.Background()
-	mysql, err := testkit.StartMySQL(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = mysql.Terminate(ctx) })
-	dsn := mysql.NewDatabase(t.Context(), t)
-	require.Equal(t, 0, run(t, nil, "migrate", "--db.dsn="+dsn).code)
-	s, _, admin := startBoth(t, nil, "--db.dsn="+dsn)
+	forEachDriver(t, func(t *testing.T, d *driver) {
+		// A server of its own, to stop without disturbing the other tests.
+		ctx := context.Background()
+		srv := d.startServer(t)
+		dsn := srv.NewDatabase(t.Context(), t)
+		require.Equal(t, 0, run(t, nil, append([]string{"migrate"}, d.args(dsn)...)...).code)
+		s, _, admin := startBoth(t, nil, d.args(dsn)...)
 
-	ready, body := get(t, admin+"/readyz")
-	require.Equal(t, http.StatusOK, ready, body)
+		ready, body := get(t, admin+"/readyz")
+		require.Equal(t, http.StatusOK, ready, body)
 
-	require.NoError(t, mysql.Stop(ctx))
+		require.NoError(t, srv.Stop(ctx))
 
-	ready, body = get(t, admin+"/readyz")
-	live, _ := get(t, admin+"/livez")
-	assert.Equal(t, http.StatusServiceUnavailable, ready)
-	assert.Regexp(t, `^db: (failed|timed out)\n$`, body)
-	assert.Equal(t, http.StatusOK, live)
-	l := s.waitFor(t, "readiness check failed", "")
-	assert.Contains(t, l.raw, `"check":"db"`)
+		ready, body = get(t, admin+"/readyz")
+		live, _ := get(t, admin+"/livez")
+		assert.Equal(t, http.StatusServiceUnavailable, ready)
+		assert.Regexp(t, `^db: (failed|timed out)\n$`, body)
+		assert.Equal(t, http.StatusOK, live)
+		l := s.waitFor(t, "readiness check failed", "")
+		assert.Contains(t, l.raw, `"check":"db"`)
+	})
 }
 
 func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
-	s, base := startHTTP(t, nil, "--log.level=debug")
+	for _, tt := range []struct {
+		d    *driver
+		want string // the list statement, as logged
+	}{
+		{mysqlDriver, `"sql":"SELECT * FROM ` + "`users`" + ` ORDER BY id"`},
+		{postgresDriver, `"sql":"SELECT * FROM \"users\" ORDER BY id"`},
+	} {
+		t.Run(tt.d.name, func(t *testing.T) {
+			s, base := startHTTP(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--log.level=debug")...)
 
-	r := request(t, http.MethodGet, base+"/users", "")
+			r := request(t, http.MethodGet, base+"/users", "")
 
-	lines := requestLogs(t, s, r.Body.TraceID)
-	var sqlLines []logLine
-	for _, l := range lines {
-		if l.Msg == "sql" {
-			sqlLines = append(sqlLines, l)
-		}
+			lines := requestLogs(t, s, r.Body.TraceID)
+			var sqlLines []logLine
+			for _, l := range lines {
+				if l.Msg == "sql" {
+					sqlLines = append(sqlLines, l)
+				}
+			}
+			require.Len(t, sqlLines, 1, "one statement for the list")
+			assert.Contains(t, sqlLines[0].raw, `"level":"DEBUG"`)
+			assert.Contains(t, sqlLines[0].raw, tt.want)
+			assert.NotContains(t, sqlLines[0].raw, `"slow"`, "below the threshold")
+		})
 	}
-	require.Len(t, sqlLines, 1, "one statement for the list")
-	assert.Contains(t, sqlLines[0].raw, `"level":"DEBUG"`)
-	assert.Contains(t, sqlLines[0].raw, `"sql":"SELECT * FROM `+"`users`"+` ORDER BY id"`)
-	assert.NotContains(t, sqlLines[0].raw, `"slow"`, "below the threshold")
 }
 
 func TestSlowQueriesAreMarked(t *testing.T) {
-	// Every statement takes longer than a nanosecond: each one is slow.
-	s, base := startHTTP(t, nil, "--db.slow_threshold=1ns")
+	for _, tt := range []struct {
+		d    *driver
+		want string // the start of the insert, as logged
+	}{
+		{mysqlDriver, "INSERT INTO `users`"},
+		{postgresDriver, `INSERT INTO \"users\"`},
+	} {
+		t.Run(tt.d.name, func(t *testing.T) {
+			// Every statement takes longer than a nanosecond: each one is slow.
+			s, base := startHTTP(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--db.slow_threshold=1ns")...)
 
-	r := request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
+			r := request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
 
-	var slow []logLine
-	for _, l := range requestLogs(t, s, r.Body.TraceID) {
-		if l.Msg == "slow sql" {
-			slow = append(slow, l)
-		}
+			var slow []logLine
+			for _, l := range requestLogs(t, s, r.Body.TraceID) {
+				if l.Msg == "slow sql" {
+					slow = append(slow, l)
+				}
+			}
+			require.Len(t, slow, 1, "logged at the default level: info")
+			assert.Contains(t, slow[0].raw, `"level":"WARN"`)
+			assert.Contains(t, slow[0].raw, `"slow":true`)
+			assert.Contains(t, slow[0].raw, `"slow_threshold":"1ns"`)
+			assert.Contains(t, slow[0].raw, tt.want)
+			assert.NotContains(t, slow[0].raw, "ada", "statements are logged without their values")
+		})
 	}
-	require.Len(t, slow, 1, "logged at the default level: info")
-	assert.Contains(t, slow[0].raw, `"level":"WARN"`)
-	assert.Contains(t, slow[0].raw, `"slow":true`)
-	assert.Contains(t, slow[0].raw, `"slow_threshold":"1ns"`)
-	assert.Contains(t, slow[0].raw, "INSERT INTO `users`")
-	assert.NotContains(t, slow[0].raw, "ada", "statements are logged without their values")
 }
 
 func TestDatabaseCallsJoinTheRequestTrace(t *testing.T) {
-	recv := startOTLPReceiver(t, 0)
-	s, base, _ := startBoth(t, nil, "--tracing.endpoint="+recv.root+"/v1/traces")
+	for _, tt := range []struct {
+		d      *driver
+		system string // the span's db.system.name
+	}{
+		{mysqlDriver, "mysql"},
+		{postgresDriver, "postgresql"},
+	} {
+		t.Run(tt.d.name, func(t *testing.T) {
+			recv := startOTLPReceiver(t, 0)
+			s, base, _ := startBoth(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--tracing.endpoint="+recv.root+"/v1/traces")...)
 
-	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
-	code, _ := s.exit(t)
-	require.Equal(t, 0, code, s.Stderr())
+			r := request(t, http.MethodGet, base+"/users", "")
+			require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
+			code, _ := s.exit(t)
+			require.Equal(t, 0, code, s.Stderr())
 
-	byName := map[string]span{}
-	for _, e := range recv.got() {
-		for _, sp := range decodeSpans(t, e.body) {
-			byName[sp.name] = sp
-		}
+			byName := map[string]span{}
+			var exported []byte
+			for _, e := range recv.got() {
+				exported = append(exported, e.body...)
+				for _, sp := range decodeSpans(t, e.body) {
+					byName[sp.name] = sp
+				}
+			}
+			server, ok := byName["GET /users"]
+			require.True(t, ok, "spans: %v", byName)
+			query, ok := byName["db.query"]
+			require.True(t, ok, "spans: %v", byName)
+			assert.Equal(t, r.Body.TraceID, query.traceID)
+			assert.Equal(t, server.spanID, query.parentID, "the database call is a child of the request's span")
+			assert.Equal(t, uint64(3), query.kind, "a client span")
+			assert.Contains(t, string(exported), tt.system, "db.system.name")
+		})
 	}
-	server, ok := byName["GET /users"]
-	require.True(t, ok, "spans: %v", byName)
-	query, ok := byName["db.query"]
-	require.True(t, ok, "spans: %v", byName)
-	assert.Equal(t, r.Body.TraceID, query.traceID)
-	assert.Equal(t, server.spanID, query.parentID, "the database call is a child of the request's span")
-	assert.Equal(t, uint64(3), query.kind, "a client span")
 }
 
-// lockUsers holds a write lock on the users table of the database dsn names,
-// on a connection of its own, until the returned function releases it.
-func lockUsers(t *testing.T, dsn string) (unlock func()) {
+// lock holds a lock on the users table of the database dsn names that
+// blocks every read and write, on a connection of its own, until the
+// returned function releases it.
+func (d *driver) lock(t *testing.T, dsn string) (unlock func()) {
 	t.Helper()
-	pool, err := sql.Open("mysql", dsn)
+	pool, err := sql.Open(d.sqlDriver, dsn)
 	require.NoError(t, err)
 	conn, err := pool.Conn(t.Context())
 	require.NoError(t, err)
-	_, err = conn.ExecContext(t.Context(), "LOCK TABLES users WRITE")
+	lock, release := "LOCK TABLES users WRITE", "UNLOCK TABLES"
+	if d == postgresDriver {
+		// A PostgreSQL lock lasts until its transaction ends.
+		_, err = conn.ExecContext(t.Context(), "BEGIN")
+		require.NoError(t, err)
+		lock, release = "LOCK TABLE users IN ACCESS EXCLUSIVE MODE", "ROLLBACK"
+	}
+	_, err = conn.ExecContext(t.Context(), lock)
 	require.NoError(t, err)
 	var once sync.Once
 	unlock = func() {
 		once.Do(func() {
-			_, _ = conn.ExecContext(context.Background(), "UNLOCK TABLES")
+			_, _ = conn.ExecContext(context.Background(), release)
 			_ = conn.Close()
 			_ = pool.Close()
 		})
@@ -312,24 +455,26 @@ func lockUsers(t *testing.T, dsn string) (unlock func()) {
 }
 
 func TestADatabaseCallCutByTheRequestDeadlineAnswersTimeout(t *testing.T) {
-	dsn := migratedDatabase(t)
-	_, base := startHTTP(t, nil, "--db.dsn="+dsn, "--middleware.enabled=timeout", "--middleware.timeout.duration=200ms")
-	var ada struct{ ID, Name string }
-	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
+	forEachDriver(t, func(t *testing.T, d *driver) {
+		dsn := d.migratedDatabase(t)
+		_, base := startHTTP(t, nil, append(d.args(dsn), "--middleware.enabled=timeout", "--middleware.timeout.duration=200ms")...)
+		var ada struct{ ID, Name string }
+		testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
 
-	unlock := lockUsers(t, dsn)
-	for _, r := range []testkit.Response{
-		request(t, http.MethodGet, base+"/users", ""),
-		request(t, http.MethodGet, base+"/users/"+ada.ID, ""),
-		request(t, http.MethodPost, base+"/users", `{"name": "bob"}`),
-		request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name": "x"}`),
-		request(t, http.MethodDelete, base+"/users/"+ada.ID, ""),
-	} {
-		testkit.AssertFail(t, r, http.StatusGatewayTimeout, 100008, "request timed out")
-	}
-	unlock()
+		unlock := d.lock(t, dsn)
+		for _, r := range []testkit.Response{
+			request(t, http.MethodGet, base+"/users", ""),
+			request(t, http.MethodGet, base+"/users/"+ada.ID, ""),
+			request(t, http.MethodPost, base+"/users", `{"name": "bob"}`),
+			request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name": "x"}`),
+			request(t, http.MethodDelete, base+"/users/"+ada.ID, ""),
+		} {
+			testkit.AssertFail(t, r, http.StatusGatewayTimeout, 100008, "request timed out")
+		}
+		unlock()
 
-	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/"+ada.ID, ""), nil)
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/"+ada.ID, ""), nil)
+	})
 }
 
 func TestNonCanonicalUserIDsNameNoUser(t *testing.T) {

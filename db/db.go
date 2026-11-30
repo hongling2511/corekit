@@ -1,5 +1,5 @@
-// Package db opens corekit's database connection pool: gorm over MySQL,
-// configured by an embeddable options block, logging its SQL through
+// Package db opens corekit's database connection pool: gorm over MySQL or
+// PostgreSQL, chosen by an embeddable options block, logging its SQL through
 // log/slog (with the trace_id of the context and a slow-query mark),
 // tracing every call as a child span of the caller's, with a readiness
 // check (Ping) and migrations embedded in the binary (Migrate).
@@ -15,18 +15,23 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/spf13/pflag"
 	gormmysql "gorm.io/driver/mysql"
+	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 // Options is the database options block. Embed it in an options object
-// under the key "db"; its flags are --db.dsn, --db.max_open_conns,
+// under the key "db"; its flags are --db.driver, --db.dsn, --db.max_open_conns,
 // --db.max_idle_conns, --db.conn_max_lifetime, --db.conn_max_idle_time and
 // --db.slow_threshold.
 type Options struct {
-	// DSN is the MySQL data source name, such as
-	// user:password@tcp(127.0.0.1:3306)/app; it is a secret, redacted when printed.
+	// Driver is the database: "mysql" (the default) or "postgres".
+	Driver string `mapstructure:"driver"`
+	// DSN is the data source name in the driver's own form: for MySQL
+	// user:password@tcp(127.0.0.1:3306)/app, for PostgreSQL
+	// postgres://user:password@127.0.0.1:5432/app; it is a secret, redacted when printed.
 	DSN             string        `mapstructure:"dsn" secret:"true"`
 	MaxOpenConns    int           `mapstructure:"max_open_conns"`     // open connections at most; 0 is unlimited
 	MaxIdleConns    int           `mapstructure:"max_idle_conns"`     // idle connections kept at most
@@ -35,11 +40,18 @@ type Options struct {
 	SlowThreshold   time.Duration `mapstructure:"slow_threshold"`     // a statement taking longer is logged as a slow query
 }
 
-// NewOptions returns the default database options: no DSN, 100 open and 10
+// The drivers Options.Driver names.
+const (
+	driverMySQL    = "mysql"
+	driverPostgres = "postgres"
+)
+
+// NewOptions returns the default database options: MySQL, no DSN, 100 open and 10
 // idle connections, connections recycled after an hour or 10 idle minutes,
 // a 200ms slow-query threshold.
 func NewOptions() *Options {
 	return &Options{
+		Driver:          driverMySQL,
 		MaxOpenConns:    100,
 		MaxIdleConns:    10,
 		ConnMaxLifetime: time.Hour,
@@ -50,7 +62,8 @@ func NewOptions() *Options {
 
 // AddFlags declares the block's flags on fs.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
-	fs.StringVar(&o.DSN, "db.dsn", o.DSN, "MySQL data source name, such as user:password@tcp(127.0.0.1:3306)/app")
+	fs.StringVar(&o.Driver, "db.driver", o.Driver, "database driver: mysql or postgres")
+	fs.StringVar(&o.DSN, "db.dsn", o.DSN, "data source name of the driver, such as user:password@tcp(127.0.0.1:3306)/app for mysql or postgres://user:password@127.0.0.1:5432/app for postgres")
 	fs.IntVar(&o.MaxOpenConns, "db.max_open_conns", o.MaxOpenConns, "maximum open connections; 0 is unlimited")
 	fs.IntVar(&o.MaxIdleConns, "db.max_idle_conns", o.MaxIdleConns, "maximum idle connections")
 	fs.DurationVar(&o.ConnMaxLifetime, "db.conn_max_lifetime", o.ConnMaxLifetime, "close a connection after this long, such as 1h; 0 never")
@@ -66,10 +79,21 @@ func (o *Options) Complete() error { return nil }
 // Open rejects it.
 func (o *Options) Validate() error {
 	var errs []error
-	if o.DSN != "" {
-		if _, err := parseDSN(o.DSN); err != nil {
-			errs = append(errs, err)
+	switch o.Driver {
+	case driverMySQL:
+		if o.DSN != "" {
+			if _, err := parseMySQLDSN(o.DSN); err != nil {
+				errs = append(errs, err)
+			}
 		}
+	case driverPostgres:
+		if o.DSN != "" {
+			if _, err := parsePostgresDSN(o.DSN); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	default:
+		errs = append(errs, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", o.Driver))
 	}
 	for _, n := range []struct {
 		key string
@@ -112,14 +136,11 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	if opts.DSN == "" {
 		return nil, errors.New("db.dsn: must not be empty")
 	}
-	cfg, err := parseDSN(opts.DSN)
+	dialector, err := newDialector(opts)
 	if err != nil {
 		return nil, err
 	}
-	cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
-	// Skipping the version query keeps Open off the network; the dialect
-	// then assumes MySQL 8 or later.
-	g, err := gorm.Open(gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), &gorm.Config{
+	g, err := gorm.Open(dialector, &gorm.Config{
 		Logger:               &sqlLogger{slow: opts.SlowThreshold},
 		DisableAutomaticPing: true,
 	})
@@ -131,7 +152,7 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	if tracer != nil {
-		if err := registerTracing(g, tracer); err != nil {
+		if err := registerTracing(g, tracer, systemNames[opts.Driver]); err != nil {
 			_ = sqlDB.Close()
 			return nil, err
 		}
@@ -143,12 +164,48 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	return g, nil
 }
 
-// parseDSN parses a MySQL DSN. The DSN holds the password: the error names
-// the key, never the value.
-func parseDSN(dsn string) (*mysql.Config, error) {
+// systemNames are the OpenTelemetry db.system.name values of the drivers.
+var systemNames = map[string]string{driverMySQL: "mysql", driverPostgres: "postgresql"}
+
+// newDialector returns the gorm dialector of opts.Driver. Neither contacts
+// the server.
+func newDialector(opts *Options) (gorm.Dialector, error) {
+	switch opts.Driver {
+	case driverMySQL:
+		cfg, err := parseMySQLDSN(opts.DSN)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
+		// Skipping the version query keeps Open off the network; the dialect
+		// then assumes MySQL 8 or later.
+		return gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), nil
+	case driverPostgres:
+		if _, err := parsePostgresDSN(opts.DSN); err != nil {
+			return nil, err
+		}
+		return gormpostgres.New(gormpostgres.Config{DSN: opts.DSN}), nil
+	default:
+		return nil, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", opts.Driver)
+	}
+}
+
+// parseMySQLDSN parses a MySQL DSN. The DSN holds the password: the error
+// names the key, never the value.
+func parseMySQLDSN(dsn string) (*mysql.Config, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return nil, errors.New("db.dsn: invalid MySQL data source name")
+	}
+	return cfg, nil
+}
+
+// parsePostgresDSN parses a PostgreSQL DSN, a URL or key=value pairs. The
+// DSN holds the password: the error names the key, never the value.
+func parsePostgresDSN(dsn string) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("db.dsn: invalid PostgreSQL data source name")
 	}
 	return cfg, nil
 }

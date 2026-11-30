@@ -21,7 +21,7 @@ func (userRow) TableName() string { return "users" }
 
 func (r userRow) user() User { return User{ID: strconv.FormatUint(r.ID, 10), Name: r.Name} }
 
-// userDBStore is the userStore over MySQL. Database errors come back as
+// userDBStore is the userStore over the database, MySQL or PostgreSQL alike. Database errors come back as
 // errx.ErrDatabase wrapping the cause (see dbError): the cause reaches the
 // log, never the response.
 type userDBStore struct {
@@ -80,7 +80,7 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 		return nil
 	}
 	// MySQL reports zero rows affected both for a missing row and for an
-	// unchanged one: tell them apart.
+	// unchanged one (PostgreSQL counts the unchanged one): tell them apart.
 	err := db.Select("id").Take(&userRow{}, key).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrUserNotFound.Wrap(nil, "user "+u.ID)
@@ -106,10 +106,11 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// parseID turns a user ID into its key. An ID that is not one, or not in
-// the form the store gives out ("01" for "1"), names no user.
+// parseID turns a user ID into its key. An ID that is not one, not in the
+// form the store gives out ("01" for "1"), or past the signed 64-bit keys
+// both databases hold, names no user.
 func parseID(id string) (uint64, bool) {
-	key, err := strconv.ParseUint(id, 10, 64)
+	key, err := strconv.ParseUint(id, 10, 63)
 	return key, err == nil && key > 0 && strconv.FormatUint(key, 10) == id
 }
 

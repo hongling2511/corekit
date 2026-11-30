@@ -52,8 +52,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	code := m.Run()
-	if sharedMySQL != nil {
-		_ = sharedMySQL.Terminate(context.Background())
+	for _, d := range drivers {
+		if d.server != nil {
+			_ = d.server.Terminate(context.Background())
+		}
 	}
 	_ = os.RemoveAll(tmpDir)
 	os.Exit(code)
@@ -165,6 +167,7 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"admin.pprof":             true,
 		"admin.readiness_timeout": float64(time.Second),
 		"tracing.endpoint":        "",
+		"db.driver":               "mysql", // the default database stays MySQL
 		"db.dsn":                  "",
 		"db.max_open_conns":       float64(100),
 		"db.max_idle_conns":       float64(10),
