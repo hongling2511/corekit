@@ -38,7 +38,7 @@ func (h *userHandler) get(c *gin.Context) {
 }
 
 type userRequest struct {
-	Name string `json:"name" binding:"required"`
+	Name string `json:"name" binding:"required,max=255"` // the users.name column holds 255 characters
 }
 
 func (h *userHandler) create(c *gin.Context) {

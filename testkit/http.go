@@ -9,7 +9,9 @@ import (
 	"time"
 )
 
-// Envelope is the body of every corekit HTTP response.
+// Envelope is the body of every corekit HTTP response. It repeats httpx's
+// envelope, and the X-Trace-Id header name middleware.TraceIDHeader, on
+// purpose: importing them would pull gin into every test that uses testkit.
 type Envelope struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`

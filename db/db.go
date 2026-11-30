@@ -67,9 +67,8 @@ func (o *Options) Complete() error { return nil }
 func (o *Options) Validate() error {
 	var errs []error
 	if o.DSN != "" {
-		if _, err := mysql.ParseDSN(o.DSN); err != nil {
-			// The DSN holds the password: name the key, not the value.
-			errs = append(errs, errors.New("db.dsn: invalid MySQL data source name"))
+		if _, err := parseDSN(o.DSN); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	for _, n := range []struct {
@@ -113,9 +112,9 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	if opts.DSN == "" {
 		return nil, errors.New("db.dsn: must not be empty")
 	}
-	cfg, err := mysql.ParseDSN(opts.DSN)
+	cfg, err := parseDSN(opts.DSN)
 	if err != nil {
-		return nil, errors.New("db.dsn: invalid MySQL data source name")
+		return nil, err
 	}
 	cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
 	// Skipping the version query keeps Open off the network; the dialect
@@ -127,20 +126,31 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	if tracer != nil {
-		if err := registerTracing(g, tracer); err != nil {
-			return nil, err
-		}
-	}
 	sqlDB, err := g.DB()
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if tracer != nil {
+		if err := registerTracing(g, tracer); err != nil {
+			_ = sqlDB.Close()
+			return nil, err
+		}
 	}
 	sqlDB.SetMaxOpenConns(opts.MaxOpenConns)
 	sqlDB.SetMaxIdleConns(opts.MaxIdleConns)
 	sqlDB.SetConnMaxLifetime(opts.ConnMaxLifetime)
 	sqlDB.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
 	return g, nil
+}
+
+// parseDSN parses a MySQL DSN. The DSN holds the password: the error names
+// the key, never the value.
+func parseDSN(dsn string) (*mysql.Config, error) {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, errors.New("db.dsn: invalid MySQL data source name")
+	}
+	return cfg, nil
 }
 
 // Ping reports whether the server answers, giving up when ctx is done. It
@@ -153,8 +163,9 @@ func Ping(ctx context.Context, g *gorm.DB) error {
 	return sqlDB.PingContext(ctx)
 }
 
-// Close closes the pool, waiting for the statements in flight to finish,
-// and gives up waiting when ctx is done.
+// Close closes the pool, waiting for the statements in flight to finish.
+// When ctx is done first it returns ctx's error at once; the pool still
+// closes once those statements end.
 func Close(ctx context.Context, g *gorm.DB) error {
 	sqlDB, err := g.DB()
 	if err != nil {

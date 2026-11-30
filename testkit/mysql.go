@@ -60,7 +60,7 @@ func (m *MySQL) dsn(ctx context.Context, database string) (string, error) {
 // server has been stopped by then, it goes with the container.
 func (m *MySQL) NewDatabase(t testing.TB) string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	name := "test_" + hex.EncodeToString(suffix)
@@ -68,7 +68,8 @@ func (m *MySQL) NewDatabase(t testing.TB) string {
 		t.Fatalf("create database: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := m.exec(ctx, "DROP DATABASE IF EXISTS "+name); err != nil {
+		// t's context is done by the time cleanups run.
+		if err := m.exec(context.Background(), "DROP DATABASE IF EXISTS "+name); err != nil {
 			t.Logf("drop database %s: %v", name, err)
 		}
 	})

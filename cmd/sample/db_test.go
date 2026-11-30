@@ -181,6 +181,8 @@ func TestMissingUsersAnswerNotFound(t *testing.T) {
 		testkit.AssertFail(t, r, http.StatusNotFound, 110001, "user not found")
 	}
 	testkit.AssertFail(t, request(t, http.MethodPut, base+"/users/42", `{}`), http.StatusBadRequest, 100002, "invalid request parameters")
+	long := `{"name": "` + strings.Repeat("x", 256) + `"}`
+	testkit.AssertFail(t, request(t, http.MethodPost, base+"/users", long), http.StatusBadRequest, 100002, "invalid request parameters")
 }
 
 func TestDatabaseErrorsAnswerWithTheDatabaseCodeAndNoSQL(t *testing.T) {

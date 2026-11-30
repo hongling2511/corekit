@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"time"
 
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
@@ -28,7 +29,7 @@ func Migrate(ctx context.Context, g *gorm.DB, migrations fs.FS) error {
 	for _, r := range results {
 		if r.Error == nil {
 			slog.InfoContext(ctx, "migration applied", "version", r.Source.Version, "file", r.Source.Path,
-				"elapsed_ms", float64(r.Duration.Microseconds())/1000)
+				"elapsed_ms", float64(r.Duration)/float64(time.Millisecond))
 		}
 	}
 	if err != nil {
