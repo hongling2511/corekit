@@ -19,7 +19,7 @@ type registrar interface {
 // registerTracing wraps every kind of gorm call (create, query, update,
 // delete, row, raw) in a client span named "db.<kind>", a child of the span
 // of the statement's context.
-func registerTracing(g *gorm.DB, tracer Tracer) error {
+func registerTracing(g *gorm.DB, tracer Tracer, system string) error {
 	cb := g.Callback()
 	for _, h := range []struct {
 		kind          string
@@ -39,7 +39,7 @@ func registerTracing(g *gorm.DB, tracer Tracer) error {
 			tx.InstanceSet(spanEndKey, end)
 		})
 		if err == nil {
-			err = h.after.Register("corekit:trace_after_"+h.kind, endSpan)
+			err = h.after.Register("corekit:trace_after_"+h.kind, func(tx *gorm.DB) { endSpan(tx, system) })
 		}
 		if err != nil {
 			return fmt.Errorf("register tracing: %w", err)
@@ -48,8 +48,9 @@ func registerTracing(g *gorm.DB, tracer Tracer) error {
 	return nil
 }
 
-// endSpan ends the span the before callback started.
-func endSpan(tx *gorm.DB) {
+// endSpan ends the span the before callback started; system is the
+// db.system.name of the database.
+func endSpan(tx *gorm.DB, system string) {
 	v, _ := tx.InstanceGet(spanEndKey)
 	end, ok := v.(func(error, map[string]string))
 	if !ok {
@@ -60,7 +61,7 @@ func endSpan(tx *gorm.DB) {
 		err = nil // a lookup that finds nothing is a successful call
 	}
 	end(err, map[string]string{
-		"db.system.name":     "mysql",
+		"db.system.name":     system,
 		"db.collection.name": tx.Statement.Table,
 		"db.query.text":      tx.Statement.SQL.String(), // placeholders, never values
 	})

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -42,9 +41,9 @@ func TestADatabaseCallOutsideAnySpanIsStillTraced(t *testing.T) {
 	g, err := db.Open(ctx, opts, tracer)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close(ctx, g) })
-	migrations, err := fs.Sub(migrationFiles, "migrations")
+	files, err := migrations("mysql")
 	require.NoError(t, err)
-	require.NoError(t, db.Migrate(ctx, g, migrations))
+	require.NoError(t, db.Migrate(ctx, g, files))
 
 	_, err = newUserDBStore(g).List(ctx)
 

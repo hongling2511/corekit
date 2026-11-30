@@ -97,7 +97,7 @@ linters:
             - "!${config-path}/testkit/**"
           deny:
             - pkg: github.com/testcontainers/
-              desc: testcontainers is used only in testkit; start MySQL with testkit.StartMySQL
+              desc: testcontainers is used only in testkit; start a database with testkit.StartMySQL or testkit.StartPostgres
         # testkit is test support: only tests import it.
         testkit-only-in-tests:
           list-mode: lax

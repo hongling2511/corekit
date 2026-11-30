@@ -1,5 +1,6 @@
-// Package testkit is corekit's test support: a MySQL server and a Redis
-// server in containers for integration tests (StartMySQL, StartRedis), the
+// Package testkit is corekit's test support: MySQL, PostgreSQL and Redis
+// servers in containers for integration tests (StartMySQL, StartPostgres,
+// StartRedis), the
 // program under test run as a subprocess (Start, Run) and HTTP assertions
 // on the response envelope (Do, AssertOK, AssertFail).
 //

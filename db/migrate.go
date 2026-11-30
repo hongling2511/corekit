@@ -13,15 +13,20 @@ import (
 
 // Migrate applies, in version order, every migration in migrations not
 // applied yet, bringing the database to the latest version. migrations
-// holds goose SQL files (00001_create_users.sql, ...) at its root; embed
-// them in the binary with embed.FS. The applied versions are recorded in
+// holds goose SQL files (00001_create_users.sql, ...) at its root, written
+// for the database g is open on (MySQL or PostgreSQL); embed them in the
+// binary with embed.FS. The applied versions are recorded in
 // the goose_db_version table. Each applied migration is logged.
 func Migrate(ctx context.Context, g *gorm.DB, migrations fs.FS) error {
 	sqlDB, err := g.DB()
 	if err != nil {
 		return err
 	}
-	p, err := goose.NewProvider(goose.DialectMySQL, sqlDB, migrations, goose.WithDisableGlobalRegistry(true))
+	d, err := lookupDriver(g.Name())
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	p, err := goose.NewProvider(d.goose, sqlDB, migrations, goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}

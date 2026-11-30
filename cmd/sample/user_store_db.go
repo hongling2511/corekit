@@ -21,7 +21,7 @@ func (userRow) TableName() string { return "users" }
 
 func (r userRow) user() User { return User{ID: strconv.FormatUint(r.ID, 10), Name: r.Name} }
 
-// userDBStore is the userStore over MySQL. Database errors come back as
+// userDBStore is the userStore over the database, MySQL or PostgreSQL alike. Database errors come back as
 // errx.ErrDatabase wrapping the cause (see dbError): the cause reaches the
 // log, never the response.
 type userDBStore struct {
@@ -80,7 +80,7 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 		return nil
 	}
 	// MySQL reports zero rows affected both for a missing row and for an
-	// unchanged one: tell them apart.
+	// unchanged one (PostgreSQL counts the unchanged one): tell them apart.
 	err := db.Select("id").Take(&userRow{}, key).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrUserNotFound.Wrap(nil, "user "+u.ID)

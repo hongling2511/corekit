@@ -3,17 +3,26 @@ package main
 import (
 	"context"
 	"embed"
+	"io/fs"
+	"path"
 )
 
-// migrationFiles holds the database migrations, embedded in the binary;
-// `sample migrate` applies them.
+// migrationFiles holds the database migrations, embedded in the binary,
+// one directory per driver (migrations/mysql, migrations/postgres), each
+// with the same versions; `sample migrate` applies those of db.driver.
 //
-//go:embed migrations/*.sql
+//go:embed migrations/*/*.sql
 var migrationFiles embed.FS
+
+// migrations returns the embedded migrations written for driver: the name
+// of the database opened, "mysql" or "postgres".
+func migrations(driver string) (fs.FS, error) {
+	return fs.Sub(migrationFiles, path.Join("migrations", driver))
+}
 
 // userStore persists users. It belongs to the sample, not to the library:
 // the service depends on this interface, userDBStore implements it over
-// MySQL and fakeUserStore (in the tests) in memory.
+// the database (MySQL or PostgreSQL) and fakeUserStore (in the tests) in memory.
 //
 //go:generate go tool mockgen -source=user_store.go -destination=user_store_mock_test.go -package=main
 type userStore interface {
