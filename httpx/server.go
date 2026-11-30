@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 
@@ -29,8 +30,9 @@ import (
 // Server is an HTTP server component. It is also the http.Handler it
 // serves.
 type Server struct {
-	opts Options
-	srv  *http.Server
+	opts    Options
+	srv     *http.Server
+	closing atomic.Bool // Start is closing the server at once
 }
 
 // New returns a server configured by opts whose routes are declared by
@@ -40,8 +42,9 @@ type Server struct {
 // middlewares, in order (see middleware.Registry); requests are traced with
 // tracer and recorded into metrics.
 func New(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, routes func(r gin.IRouter), optional ...gin.HandlerFunc) *Server {
+	s := &Server{opts: *opts}
 	engine := gin.New()
-	engine.Use(middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
+	engine.Use(s.keepConnContext, middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
 	engine.Use(optional...)
 	// No automatic redirects (/users/ → /users, case or path fixes): such a
 	// path is unmatched and answers with the envelope like any other.
@@ -51,15 +54,13 @@ func New(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, routes func(r 
 	engine.NoRoute(func(c *gin.Context) { Fail(c, errx.ErrRouteNotFound) })
 	engine.NoMethod(func(c *gin.Context) { Fail(c, errx.ErrMethodNotAllowed) })
 	routes(engine)
-	return &Server{
-		opts: *opts,
-		srv: &http.Server{
-			Handler:      engine,
-			ReadTimeout:  opts.ReadTimeout,
-			WriteTimeout: opts.WriteTimeout,
-			IdleTimeout:  opts.IdleTimeout,
-		},
+	s.srv = &http.Server{
+		Handler:      engine,
+		ReadTimeout:  opts.ReadTimeout,
+		WriteTimeout: opts.WriteTimeout,
+		IdleTimeout:  opts.IdleTimeout,
 	}
+	return s
 }
 
 // ServeHTTP serves one request through the fixed chain and the routes.
@@ -87,6 +88,7 @@ func (s *Server) Start(ctx context.Context) error {
 	select {
 	case err = <-served:
 	case <-ctx.Done():
+		s.closing.Store(true)
 		_ = s.srv.Close()
 		err = <-served
 	}
@@ -99,3 +101,33 @@ func (s *Server) Start(ctx context.Context) error {
 // Stop stops accepting connections and waits for the requests in flight to
 // finish, giving up when ctx is done.
 func (s *Server) Stop(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+
+// connKey is the gin key of the request as net/http handed it to the
+// server: its context, before any middleware derived its own, and the
+// server.
+type connKey struct{}
+
+type conn struct {
+	ctx    context.Context
+	server *Server
+}
+
+func (s *Server) keepConnContext(c *gin.Context) {
+	c.Set(connKey{}, conn{ctx: c.Request.Context(), server: s})
+}
+
+// clientGone reports whether the request was cancelled because its client
+// went away: net/http cancels its own request context, with no cause, when
+// it sees the connection end. A context derived by a middleware, one
+// cancelled with a cause (such as a BaseContext cancelled with one) and the
+// server closing at once (see Start) are not the client's doing.
+//
+// What it cannot tell apart: a program that serves Server through its own
+// http.Server and cancels that server's BaseContext without a cause; and a
+// client that only closes its sending side, which net/http itself takes for
+// the connection ending.
+func clientGone(c *gin.Context) bool {
+	v, _ := c.Get(connKey{})
+	cn, ok := v.(conn)
+	return ok && context.Cause(cn.ctx) == context.Canceled && !cn.server.closing.Load()
+}

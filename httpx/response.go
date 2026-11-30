@@ -53,9 +53,13 @@ func List[T any](c *gin.Context, items []T, total int) {
 // A context.DeadlineExceeded without a registered code (errx.ErrInternal
 // chosen explicitly is kept), failed after the
 // request's own deadline (see middleware.Timeout) has passed, answers as
-// errx.ErrRequestTimeout. Likewise a context.Canceled failed after the
-// request's context was cancelled (the client went away) answers as
-// errx.ErrClientClosedRequest, 499, logged as a warning, not an error.
+// errx.ErrRequestTimeout. Likewise a context.Canceled without a registered
+// code, failed after net/http cancelled the request because its client went
+// away, answers as errx.ErrClientClosedRequest, 499, logged as a warning, not
+// an error; a cancellation by the server side (a middleware's own context, a
+// cancel cause, Start closing the server at once) keeps errx.ErrInternal.
+// This needs the request to come through Server; see clientGone for what
+// cannot be told apart.
 func Fail(c *gin.Context, err error) {
 	if err == nil {
 		err = errors.New("httpx.Fail called with a nil error")
@@ -66,7 +70,7 @@ func Fail(c *gin.Context, err error) {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded):
 			code = errx.ErrRequestTimeout
-		case errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled):
+		case errors.Is(err, context.Canceled) && clientGone(c):
 			code = errx.ErrClientClosedRequest
 		}
 	}
