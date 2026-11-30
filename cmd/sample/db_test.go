@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,19 +91,27 @@ func (d *driver) args(dsn string) []string {
 }
 
 // latestMigration returns the version of the newest migration file the
-// sample embeds for d: the number its name starts with.
+// sample embeds for d.
 func (d *driver) latestMigration(t *testing.T) int {
+	t.Helper()
+	return slices.Max(d.migrationVersions(t))
+}
+
+// migrationVersions returns the versions of the migration files the
+// sample embeds for d: the numbers their names start with.
+func (d *driver) migrationVersions(t *testing.T) []int {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("migrations", d.name, "*.sql"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
-	latest := 0
+	var versions []int
 	for _, f := range files {
 		n, err := strconv.Atoi(strings.SplitN(filepath.Base(f), "_", 2)[0])
 		require.NoError(t, err, f)
-		latest = max(latest, n)
+		versions = append(versions, n)
 	}
-	return latest
+	slices.Sort(versions)
+	return versions
 }
 
 // query runs a query on the database dsn names and returns its single value.
@@ -119,6 +128,13 @@ func (d *driver) query(t *testing.T, dsn, q string) string {
 // migratedDatabase returns the DSN of a fresh MySQL database that `sample
 // migrate` has brought to the latest version.
 func migratedDatabase(t *testing.T) string { return mysqlDriver.migratedDatabase(t) }
+
+func TestEveryDriverHasTheSameMigrationVersions(t *testing.T) {
+	want := mysqlDriver.migrationVersions(t)
+	for _, d := range drivers {
+		assert.Equal(t, want, d.migrationVersions(t), "migrations/%s holds a file for each version in migrations/mysql, and no other", d.name)
+	}
+}
 
 func TestMigrateBringsTheDatabaseToTheLatestVersion(t *testing.T) {
 	forEachDriver(t, func(t *testing.T, d *driver) {

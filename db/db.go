@@ -28,7 +28,7 @@ import (
 // --db.max_idle_conns, --db.conn_max_lifetime, --db.conn_max_idle_time and
 // --db.slow_threshold.
 type Options struct {
-	// Driver is the database: "mysql" (the default) or "postgres".
+	// Driver is the database: "mysql" (the default; empty means it too) or "postgres".
 	Driver string `mapstructure:"driver"`
 	// DSN is the data source name in the driver's own form: for MySQL
 	// user:password@tcp(127.0.0.1:3306)/app, for PostgreSQL
@@ -174,7 +174,7 @@ type driver struct {
 // the name of the gorm dialector Open returns, which is the same.
 func lookupDriver(name string) (driver, error) {
 	switch name {
-	case driverMySQL:
+	case driverMySQL, "": // Options built before the field existed open MySQL
 		return driver{dialector: mysqlDialector, system: "mysql", goose: goose.DialectMySQL}, nil
 	case driverPostgres:
 		return driver{dialector: postgresDialector, system: "postgresql", goose: goose.DialectPostgres}, nil

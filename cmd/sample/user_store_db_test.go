@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,6 +40,30 @@ func TestUserDBStore(t *testing.T) {
 			testUserDBStore(t, d.driver, srv)
 		})
 	}
+}
+
+// Options built without NewOptions, as callers of the library did before
+// it had a driver, still open MySQL.
+func TestOptionsWithoutADriverOpenMySQL(t *testing.T) {
+	ctx := context.Background()
+	mysql, err := testkit.StartMySQL(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mysql.Terminate(ctx) })
+	opts := db.Options{DSN: mysql.NewDatabase(t.Context(), t), SlowThreshold: time.Second}
+
+	require.NoError(t, opts.Validate())
+	g, err := db.Open(ctx, &opts, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close(ctx, g) })
+	files, err := migrations("mysql")
+	require.NoError(t, err)
+	require.NoError(t, db.Migrate(ctx, g, files))
+	ada, err := newUserDBStore(g).Create(ctx, "ada")
+	require.NoError(t, err)
+	assert.Equal(t, "ada", ada.Name)
+
+	opts.Driver = "sqlite"
+	assert.EqualError(t, opts.Validate(), `db.driver: invalid value "sqlite", want mysql or postgres`, "a driver named is still checked")
 }
 
 func testUserDBStore(t *testing.T, driver string, srv dbServer) {
@@ -103,6 +129,27 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		require.NoError(t, s.Delete(ctx, ada.ID))
 
 		_, err = s.Get(ctx, ada.ID)
+		assert.ErrorIs(t, err, ErrUserNotFound)
+	})
+	t.Run("reads, updates and deletes a user whose ID is past the signed 64-bit range", func(t *testing.T) {
+		// Both schemas hold every unsigned 64-bit key, as MySQL's BIGINT UNSIGNED does.
+		s := newStore(t)
+		const big = "9223372036854775808" // 2^63
+		key, _ := strconv.ParseUint(big, 10, 64)
+		require.NoError(t, s.db.Exec("INSERT INTO users (id, name) VALUES (?, ?)", key, "existing").Error)
+
+		users, err := s.List(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []User{{ID: big, Name: "existing"}}, users)
+		got, err := s.Get(ctx, big)
+		require.NoError(t, err)
+		assert.Equal(t, User{ID: big, Name: "existing"}, got)
+		require.NoError(t, s.Update(ctx, User{ID: big, Name: "renamed"}))
+		got, err = s.Get(ctx, big)
+		require.NoError(t, err)
+		assert.Equal(t, "renamed", got.Name)
+		require.NoError(t, s.Delete(ctx, big))
+		_, err = s.Get(ctx, big)
 		assert.ErrorIs(t, err, ErrUserNotFound)
 	})
 	t.Run("reports a missing user as not found", func(t *testing.T) {

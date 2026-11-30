@@ -106,11 +106,10 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// parseID turns a user ID into its key. An ID that is not one, not in the
-// form the store gives out ("01" for "1"), or past the signed 64-bit keys
-// both databases hold, names no user.
+// parseID turns a user ID into its key. An ID that is not one, or not in
+// the form the store gives out ("01" for "1"), names no user.
 func parseID(id string) (uint64, bool) {
-	key, err := strconv.ParseUint(id, 10, 63)
+	key, err := strconv.ParseUint(id, 10, 64)
 	return key, err == nil && key > 0 && strconv.FormatUint(key, 10) == id
 }
 
