@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 
@@ -29,8 +30,9 @@ import (
 // Server is an HTTP server component. It is also the http.Handler it
 // serves.
 type Server struct {
-	opts Options
-	srv  *http.Server
+	opts    Options
+	srv     *http.Server
+	closing atomic.Bool // Start is closing the server at once
 }
 
 // New returns a server configured by opts whose routes are declared by
@@ -40,8 +42,9 @@ type Server struct {
 // middlewares, in order (see middleware.Registry); requests are traced with
 // tracer and recorded into metrics.
 func New(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, routes func(r gin.IRouter), optional ...gin.HandlerFunc) *Server {
+	s := &Server{opts: *opts}
 	engine := gin.New()
-	engine.Use(middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
+	engine.Use(s.keepOriginalRequest, middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
 	engine.Use(optional...)
 	// No automatic redirects (/users/ → /users, case or path fixes): such a
 	// path is unmatched and answers with the envelope like any other.
@@ -51,15 +54,13 @@ func New(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, routes func(r 
 	engine.NoRoute(func(c *gin.Context) { Fail(c, errx.ErrRouteNotFound) })
 	engine.NoMethod(func(c *gin.Context) { Fail(c, errx.ErrMethodNotAllowed) })
 	routes(engine)
-	return &Server{
-		opts: *opts,
-		srv: &http.Server{
-			Handler:      engine,
-			ReadTimeout:  opts.ReadTimeout,
-			WriteTimeout: opts.WriteTimeout,
-			IdleTimeout:  opts.IdleTimeout,
-		},
+	s.srv = &http.Server{
+		Handler:      engine,
+		ReadTimeout:  opts.ReadTimeout,
+		WriteTimeout: opts.WriteTimeout,
+		IdleTimeout:  opts.IdleTimeout,
 	}
+	return s
 }
 
 // ServeHTTP serves one request through the fixed chain and the routes.
@@ -87,6 +88,7 @@ func (s *Server) Start(ctx context.Context) error {
 	select {
 	case err = <-served:
 	case <-ctx.Done():
+		s.closing.Store(true)
 		_ = s.srv.Close()
 		err = <-served
 	}
@@ -99,3 +101,43 @@ func (s *Server) Start(ctx context.Context) error {
 // Stop stops accepting connections and waits for the requests in flight to
 // finish, giving up when ctx is done.
 func (s *Server) Stop(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+
+// originalRequestKey is the gin key of the request as net/http handed it to
+// the server: its context, before any middleware derived its own, and
+// whether Start is closing the server at once.
+type originalRequestKey struct{}
+
+type originalRequest struct {
+	ctx     context.Context
+	closing *atomic.Bool
+}
+
+func (s *Server) keepOriginalRequest(c *gin.Context) {
+	c.Set(originalRequestKey{}, originalRequest{ctx: c.Request.Context(), closing: &s.closing})
+}
+
+// clientGone reports whether the request was cancelled because its client
+// went away: net/http cancels its own request context, with no cause, when
+// it sees the connection end. A context derived by a middleware, one
+// cancelled with a cause (such as a BaseContext cancelled with one) and the
+// server closing at once (see Start) are not the client's doing.
+//
+// The closing flag is read when Fail runs and wins: once Start is closing the
+// server, the cancellation is not the client's doing even if its client went
+// away too. A Fail that ran before is not revisited.
+//
+// What it cannot tell apart, because net/http cancels the request context
+// the same way, with no cause, in each case:
+//   - a program that serves Server through its own http.Server and closes
+//     that server, or cancels its BaseContext without a cause;
+//   - a client that only closes its sending side and still reads, which
+//     net/http itself takes for the connection ending;
+//   - Options.ReadTimeout (http.read_timeout) cutting off a slow upload while
+//     the handler reads the body: the read fails with an i/o timeout (Bind
+//     returns it as errx.ErrBind) and the request context is cancelled, so a
+//     later failure with that cancellation counts as the client's.
+func clientGone(c *gin.Context) bool {
+	v, _ := c.Get(originalRequestKey{})
+	r, ok := v.(originalRequest)
+	return ok && context.Cause(r.ctx) == context.Canceled && !r.closing.Load()
+}

@@ -51,9 +51,10 @@ func addDemoRoutes(r gin.IRouter) {
 		httpx.Fail(c, errors.New("demo late failure"))
 	})
 	// /demo/slow?wait=300ms answers after that long. When the request's
-	// deadline passes first it fails with the deadline error, as a call into a
-	// dependency would; with on_deadline=return it returns without an answer,
-	// and with on_deadline=internal it fails with errx.ErrInternal wrapping it.
+	// context ends first (its deadline passes or the client goes away) it fails
+	// with the context's error, as a call into a dependency would; on a
+	// deadline, with on_deadline=return it returns without an answer, and with
+	// on_deadline=internal it fails with errx.ErrInternal wrapping it.
 	r.GET("/demo/slow", func(c *gin.Context) {
 		wait, err := time.ParseDuration(c.Query("wait"))
 		if err != nil {
@@ -65,10 +66,10 @@ func addDemoRoutes(r gin.IRouter) {
 		case <-time.After(wait):
 		case <-c.Request.Context().Done():
 			err := c.Request.Context().Err()
+			deadline := errors.Is(err, context.DeadlineExceeded)
 			switch {
-			case !errors.Is(err, context.DeadlineExceeded): // the client is gone
-			case c.Query("on_deadline") == "return":
-			case c.Query("on_deadline") == "internal":
+			case deadline && c.Query("on_deadline") == "return":
+			case deadline && c.Query("on_deadline") == "internal":
 				httpx.Fail(c, errx.ErrInternal.Wrap(err, "demo slow"))
 			default:
 				httpx.Fail(c, fmt.Errorf("demo slow: %w", err))

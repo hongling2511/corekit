@@ -16,6 +16,7 @@ import (
 // logLine is one JSON log line of `serve`.
 type logLine struct {
 	Msg       string `json:"msg"`
+	Level     string `json:"level"`
 	Component string `json:"component"`
 	TraceID   string `json:"trace_id"`
 	Status    int    `json:"status"`
