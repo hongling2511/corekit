@@ -1,20 +1,16 @@
 package main_test
 
 import (
-	"bufio"
 	"encoding/json"
-	"errors"
-	"io"
-	"os"
-	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hongling2511/corekit/testkit"
 )
 
 // logLine is one JSON log line of `serve`.
@@ -27,114 +23,51 @@ type logLine struct {
 	raw       string
 }
 
-// lockedBuffer is a strings.Builder safe to read while the process writes.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
 // serving is a running `sample serve` process.
 type serving struct {
-	cmd    *exec.Cmd
-	lines  chan logLine // stdout log lines; closed at EOF
-	waited chan error   // the result of cmd.Wait, once stdout is closed
-	stderr *lockedBuffer
-	seen   []logLine
+	*testkit.Process
 }
 
-// startServe starts `sample serve` on a random local port with args and a
-// clean environment plus env.
+// startServe brings a fresh database to the latest version with `sample
+// migrate`, then starts `sample serve` on it, on random local ports, with
+// args (which may name another --db.dsn) and a clean environment plus env.
 func startServe(t *testing.T, env []string, args ...string) *serving {
 	t.Helper()
-	cmd := exec.Command(sampleBinary(t), append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0"}, args...)...)
-	cmd.Dir = t.TempDir()
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
-	stdout, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	s := &serving{cmd: cmd, lines: make(chan logLine, 100), waited: make(chan error, 1), stderr: &lockedBuffer{}}
-	cmd.Stderr = s.stderr
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		for range s.lines { // drain so the reader ends and Wait reaps the process
-		}
-	})
-	go func() {
-		defer close(s.lines)
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			l := logLine{raw: sc.Text()}
-			_ = json.Unmarshal(sc.Bytes(), &l)
-			s.lines <- l
-		}
-		_, _ = io.Copy(io.Discard, stdout)
-		s.waited <- cmd.Wait() // Wait only after stdout is fully read
-	}()
-	return s
+	dsn := migratedDatabase(t)
+	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn}, args...)
+	return &serving{testkit.Start(t.Context(), t, sampleBinary(t), env, args...)}
+}
+
+func toLogLine(l testkit.Line) logLine {
+	ll := logLine{raw: l.Raw}
+	_ = json.Unmarshal([]byte(l.Raw), &ll)
+	return ll
 }
 
 // waitFor reads log lines until one has msg and component (if not empty),
 // and returns it.
 func (s *serving) waitFor(t *testing.T, msg, component string) logLine {
 	t.Helper()
-	timeout := time.After(10 * time.Second)
-	for {
-		select {
-		case l, ok := <-s.lines:
-			if !ok {
-				t.Fatalf("serve exited before logging %q %q; stderr: %s", msg, component, s.stderr)
-			}
-			s.seen = append(s.seen, l)
-			if l.Msg == msg && (component == "" || l.Component == component) {
-				return l
-			}
-		case <-timeout:
-			t.Fatalf("serve did not log %q %q", msg, component)
-		}
+	return toLogLine(s.WaitFor(t.Context(), t, func(l testkit.Line) bool {
+		return l.String("msg") == msg && (component == "" || l.String("component") == component)
+	}))
+}
+
+// seen returns the log lines read so far.
+func (s *serving) seen() []logLine {
+	var lines []logLine
+	for _, l := range s.Seen() {
+		lines = append(lines, toLogLine(l))
 	}
+	return lines
 }
 
 // exit waits for the process to end and returns its exit code and the
 // component events ("msg component") it logged.
 func (s *serving) exit(t *testing.T) (code int, events []string) {
 	t.Helper()
-	timeout := time.After(10 * time.Second)
-	for lines := s.lines; lines != nil; {
-		select {
-		case l, ok := <-lines:
-			if !ok {
-				lines = nil
-				break
-			}
-			s.seen = append(s.seen, l)
-		case <-timeout:
-			t.Fatal("serve did not exit")
-		}
-	}
-	var err error
-	select {
-	case err = <-s.waited:
-	case <-timeout:
-		t.Fatal("serve did not exit")
-	}
-	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) {
-		code = exitErr.ExitCode()
-	} else {
-		require.NoError(t, err)
-	}
-	for _, l := range s.seen {
+	code = s.Exit(t.Context(), t)
+	for _, l := range s.seen() {
 		if l.Component != "" {
 			events = append(events, l.Msg+" "+l.Component)
 		}
@@ -148,10 +81,10 @@ func TestServeStopsInReverseOrderOnSignal(t *testing.T) {
 			s := startServe(t, nil)
 			s.waitFor(t, "component starting", "second")
 
-			require.NoError(t, s.cmd.Process.Signal(sig))
+			require.NoError(t, s.Signal(t.Context(), sig))
 			code, events := s.exit(t)
 
-			assert.Equal(t, 0, code, s.stderr.String())
+			assert.Equal(t, 0, code, s.Stderr())
 			assert.Equal(t, []string{
 				"component starting tracing",
 				"component starting admin",
@@ -178,12 +111,12 @@ func TestServeExitsWhenAComponentHangsPastTheShutdownTimeout(t *testing.T) {
 	s.waitFor(t, "component starting", "second")
 
 	began := time.Now()
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, events := s.exit(t)
 
 	assert.NotEqual(t, 0, code)
 	assert.Less(t, time.Since(began), 5*time.Second)
-	assert.Contains(t, s.stderr.String(), "stop timed out after 200ms")
+	assert.Contains(t, s.Stderr(), "stop timed out after 200ms")
 	assert.Equal(t, []string{
 		"component starting tracing",
 		"component starting admin",
@@ -202,7 +135,7 @@ func TestServeStopsTheOthersWhenAComponentFails(t *testing.T) {
 	code, events := s.exit(t)
 
 	assert.NotEqual(t, 0, code)
-	assert.Contains(t, s.stderr.String(), "component second: demo failure")
+	assert.Contains(t, s.Stderr(), "component second: demo failure")
 	assert.Equal(t, []string{
 		"component starting tracing",
 		"component starting admin",
@@ -232,10 +165,10 @@ func TestServeSecondSignalEndsTheProcessAtOnce(t *testing.T) {
 	s := startServe(t, []string{"SAMPLE_DEMO_HANG=true"}, "--shutdown.timeout=1m")
 	s.waitFor(t, "component starting", "second")
 
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "second")
 	began := time.Now()
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
 	assert.Equal(t, -1, code, "killed by the signal")

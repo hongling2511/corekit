@@ -21,7 +21,7 @@ import (
 func (s *serving) listening(t *testing.T, msg string) string {
 	t.Helper()
 	l, ok := logLine{}, false
-	for _, seen := range s.seen {
+	for _, seen := range s.seen() {
 		if seen.Msg == msg {
 			l, ok = seen, true
 		}
@@ -152,10 +152,10 @@ func TestManagementEndpointsAreNotOnTheBusinessPort(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			r := request(t, http.MethodGet, base+path, "")
 
-			assert.Equal(t, http.StatusNotFound, r.status)
-			assert.Equal(t, 100006, r.body.Code)
-			assert.Equal(t, "route not found", r.body.Message)
-			assert.NotEmpty(t, r.body.TraceID)
+			assert.Equal(t, http.StatusNotFound, r.Status)
+			assert.Equal(t, 100006, r.Body.Code)
+			assert.Equal(t, "route not found", r.Body.Message)
+			assert.NotEmpty(t, r.Body.TraceID)
 
 			status, _ := get(t, admin+path)
 			assert.Equal(t, http.StatusOK, status, "it is on the management port")
@@ -341,7 +341,7 @@ func TestReadinessFailsAtOnceOnStopWhileTheServiceKeepsServingThroughTheDrainWin
 	require.Equal(t, http.StatusOK, ready)
 
 	began := time.Now()
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "draining", "")
 
 	ready, body := get(t, admin+"/readyz")
@@ -353,10 +353,10 @@ func TestReadinessFailsAtOnceOnStopWhileTheServiceKeepsServingThroughTheDrainWin
 	assert.Equal(t, http.StatusServiceUnavailable, ready)
 	assert.Equal(t, "shutting down\n", body)
 	assert.Equal(t, http.StatusOK, live)
-	assert.Equal(t, http.StatusOK, served.status, "the business port still takes new requests")
+	assert.Equal(t, http.StatusOK, served.Status, "the business port still takes new requests")
 	assert.Less(t, inWindow, time.Second, "all of the above happened within the window")
 	assert.GreaterOrEqual(t, time.Since(began), time.Second, "the components stop after the window")
-	assert.Equal(t, 0, code, s.stderr.String())
+	assert.Equal(t, 0, code, s.Stderr())
 	assert.Contains(t, events, "component stopped http")
 }
 
@@ -397,12 +397,12 @@ func TestAReadinessProbeWaitingOnItsChecksAnswersShuttingDownOnceTheStopBegins(t
 	s.waitFor(t, "demo check running", "") // the probe is waiting on its check
 
 	began := time.Now()
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	got := <-probe
 
 	require.NoError(t, got.err)
 	assert.Equal(t, answer{status: http.StatusServiceUnavailable, body: "shutting down\n"}, got)
 	assert.Less(t, time.Since(began), time.Second, "at once, not at the readiness timeout")
 	code, _ := s.exit(t)
-	assert.Equal(t, 0, code, s.stderr.String())
+	assert.Equal(t, 0, code, s.Stderr())
 }

@@ -1,9 +1,8 @@
 package main_test
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hongling2511/corekit/testkit"
 )
 
 var (
@@ -51,11 +52,14 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	code := m.Run()
+	if sharedMySQL != nil {
+		_ = sharedMySQL.Terminate(context.Background())
+	}
 	_ = os.RemoveAll(tmpDir)
 	os.Exit(code)
 }
 
-// touchModuleSources reads every Go source and go.mod/go.sum file of the
+// touchModuleSources reads every Go source, embedded SQL migration and go.mod/go.sum file of the
 // module at root. go test caches results by the files a test opens, and the
 // sample is built in a subprocess, so this makes library changes invalidate
 // the cached result.
@@ -67,7 +71,7 @@ func touchModuleSources(root string) error {
 		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "bin") {
 			return filepath.SkipDir
 		}
-		if !d.IsDir() && (strings.HasSuffix(path, ".go") || d.Name() == "go.mod" || d.Name() == "go.sum") {
+		if !d.IsDir() && (strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".sql") || d.Name() == "go.mod" || d.Name() == "go.sum") {
 			_, err = os.ReadFile(path)
 		}
 		return err
@@ -82,19 +86,8 @@ type result struct {
 // run executes the sample binary with args and a clean environment plus env.
 func run(t *testing.T, env []string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command(sampleBinary(t), args...)
-	cmd.Dir = t.TempDir()
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	code := 0
-	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) {
-		code = exitErr.ExitCode()
-	} else {
-		require.NoError(t, err)
-	}
-	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
+	r := testkit.Run(t.Context(), t, sampleBinary(t), env, args...)
+	return result{code: r.Code, stdout: r.Stdout, stderr: r.Stderr}
 }
 
 func TestVersionPrintsEmbeddedBuildInfo(t *testing.T) {
@@ -172,6 +165,12 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"admin.pprof":             true,
 		"admin.readiness_timeout": float64(time.Second),
 		"tracing.endpoint":        "",
+		"db.dsn":                  "",
+		"db.max_open_conns":       float64(100),
+		"db.max_idle_conns":       float64(10),
+		"db.conn_max_lifetime":    float64(time.Hour),
+		"db.conn_max_idle_time":   float64(10 * time.Minute),
+		"db.slow_threshold":       float64(200 * time.Millisecond),
 		"token":                   "",
 		"labels":                  nil,
 		// No optional middleware is enabled; the built-ins' parameters have defaults.

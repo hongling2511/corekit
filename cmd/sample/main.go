@@ -1,6 +1,6 @@
 // Command sample is the corekit sample binary. Its options object composes
-// the library's log, shutdown, HTTP, middleware, management and tracing
-// options blocks with fields of its own.
+// the library's log, shutdown, HTTP, middleware, management, tracing and
+// database options blocks with fields of its own.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/hongling2511/corekit/app"
+	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/log"
@@ -34,6 +35,7 @@ type Options struct {
 	Middleware middleware.Options  `mapstructure:"middleware"`
 	Admin      obs.AdminOptions    `mapstructure:"admin"`
 	Tracing    obs.TracingOptions  `mapstructure:"tracing"`
+	DB         db.Options          `mapstructure:"db"`
 	Token      string              `mapstructure:"token" secret:"true"` // a secret, redacted when printed
 	Labels     map[string]string   `mapstructure:"labels"`              // free-form name/value pairs, set in the config file
 
@@ -48,6 +50,7 @@ func newOptions() *Options {
 		Middleware: *middleware.NewOptions(),
 		Admin:      *obs.NewAdminOptions(),
 		Tracing:    *obs.NewTracingOptions(),
+		DB:         *db.NewOptions(),
 	}
 	o.middlewares = middleware.NewRegistry(&o.Middleware)
 	o.middlewares.Register("served_by", servedBy)
@@ -61,16 +64,18 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	o.Middleware.AddFlags(fs)
 	o.Admin.AddFlags(fs)
 	o.Tracing.AddFlags(fs)
+	o.DB.AddFlags(fs)
 	fs.StringVar(&o.Token, "token", o.Token, "API token")
 }
 
 func (o *Options) Complete() error {
-	return errors.Join(o.Log.Complete(), o.Shutdown.Complete(), o.HTTP.Complete(), o.Middleware.Complete(), o.Admin.Complete(), o.Tracing.Complete())
+	return errors.Join(o.Log.Complete(), o.Shutdown.Complete(), o.HTTP.Complete(), o.Middleware.Complete(), o.Admin.Complete(), o.Tracing.Complete(),
+		o.DB.Complete())
 }
 
 func (o *Options) Validate() error {
 	return errors.Join(o.Log.Validate(), o.Shutdown.Validate(), o.HTTP.Validate(), o.Middleware.Validate(), o.middlewares.Validate(),
-		o.Admin.Validate(), o.Tracing.Validate())
+		o.Admin.Validate(), o.Tracing.Validate(), o.DB.Validate())
 }
 
 // Logging hands the log options block to the start-up pipeline.
@@ -80,5 +85,5 @@ func main() {
 	// gin's debug mode would print route tables to stdout, where the JSON logs go.
 	gin.SetMode(gin.ReleaseMode)
 	opts := newOptions()
-	os.Exit(app.New("sample", opts, serveCommand(opts)).Run(context.Background(), os.Args[1:]))
+	os.Exit(app.New("sample", opts, serveCommand(opts), migrateCommand(opts)).Run(context.Background(), os.Args[1:]))
 }

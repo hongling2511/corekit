@@ -73,6 +73,60 @@ func spanTraceIDs(t *testing.T, msg []byte) []string {
 	return ids
 }
 
+// span is the part of an OTLP span the tests look at.
+type span struct {
+	traceID, spanID, parentID, name string
+	kind                            uint64
+}
+
+// decodeSpans decodes an OTLP ExportTraceServiceRequest into its spans:
+// resource_spans (1) → scope_spans (2) → spans (2), each with trace_id (1),
+// span_id (2), parent_span_id (4), name (5) and kind (6).
+func decodeSpans(t *testing.T, msg []byte) []span {
+	t.Helper()
+	var spans []span
+	for _, rs := range fields(t, msg, 1) {
+		for _, ss := range fields(t, rs, 2) {
+			for _, raw := range fields(t, ss, 2) {
+				var sp span
+				for _, v := range fields(t, raw, 1) {
+					sp.traceID = hex.EncodeToString(v)
+				}
+				for _, v := range fields(t, raw, 2) {
+					sp.spanID = hex.EncodeToString(v)
+				}
+				for _, v := range fields(t, raw, 4) {
+					sp.parentID = hex.EncodeToString(v)
+				}
+				for _, v := range fields(t, raw, 5) {
+					sp.name = string(v)
+				}
+				sp.kind = varint(t, raw, 6)
+				spans = append(spans, sp)
+			}
+		}
+	}
+	return spans
+}
+
+// varint returns the value of the varint field numbered num, 0 when absent.
+func varint(t *testing.T, msg []byte, num protowire.Number) uint64 {
+	t.Helper()
+	var out uint64
+	for len(msg) > 0 {
+		n, typ, l := protowire.ConsumeTag(msg)
+		require.GreaterOrEqual(t, l, 0, "malformed protobuf")
+		msg = msg[l:]
+		if n == num && typ == protowire.VarintType {
+			out, _ = protowire.ConsumeVarint(msg)
+		}
+		l = protowire.ConsumeFieldValue(n, typ, msg)
+		require.GreaterOrEqual(t, l, 0, "malformed protobuf")
+		msg = msg[l:]
+	}
+	return out
+}
+
 // fields returns the values of the length-delimited fields numbered num.
 func fields(t *testing.T, msg []byte, num protowire.Number) [][]byte {
 	t.Helper()
@@ -97,17 +151,20 @@ func TestSpansAreExportedWithOTLPWhenABackendIsConfigured(t *testing.T) {
 	s, base, _ := startBoth(t, nil, "--tracing.endpoint="+recv.root+"/v1/traces")
 
 	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
-	assert.Equal(t, 0, code, s.stderr.String())
+	assert.Equal(t, 0, code, s.Stderr())
 	var ids []string
 	for _, e := range recv.got() {
 		assert.Equal(t, http.MethodPost, e.method)
 		assert.Equal(t, "/v1/traces", e.path)
 		ids = append(ids, spanTraceIDs(t, e.body)...)
 	}
-	assert.Equal(t, []string{r.body.TraceID}, ids, "the request's span reached the backend by the end of the stop")
+	require.NotEmpty(t, ids, "the request's spans reached the backend by the end of the stop")
+	for _, id := range ids {
+		assert.Equal(t, r.Body.TraceID, id, "every span exported belongs to the request")
+	}
 }
 
 func TestNothingIsExportedWithoutABackend(t *testing.T) {
@@ -116,14 +173,14 @@ func TestNothingIsExportedWithoutABackend(t *testing.T) {
 	s, base, _ := startBoth(t, []string{"OTEL_EXPORTER_OTLP_ENDPOINT=" + recv.root})
 
 	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
-	assert.Equal(t, 0, code, s.stderr.String())
-	assert.Empty(t, s.stderr.String(), "no error")
-	assert.NotEmpty(t, r.body.TraceID, "trace IDs are generated all the same")
+	assert.Equal(t, 0, code, s.Stderr())
+	assert.Empty(t, s.Stderr(), "no error")
+	assert.NotEmpty(t, r.Body.TraceID, "trace IDs are generated all the same")
 	assert.Empty(t, recv.got(), "no request of any kind reached the receiver")
-	for _, l := range s.seen {
+	for _, l := range s.seen() {
 		assert.NotContains(t, l.raw, `"level":"ERROR"`)
 	}
 }
@@ -148,7 +205,7 @@ func TestTheTraceFlushSharesTheShutdownTimeout(t *testing.T) {
 	s.waitFor(t, "demo slow request waiting", "")
 
 	began := time.Now()
-	require.NoError(t, s.cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 	took := time.Since(began)
 

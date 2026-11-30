@@ -26,7 +26,8 @@ gen:
 	go generate ./...
 
 # Runs the sample service (its HTTP API on http.addr, default :8080, and its
-# management port on admin.addr, default :8081) until SIGINT or SIGTERM.
+# management port on admin.addr, default :8081) until SIGINT or SIGTERM. Set
+# SAMPLE_DB_DSN to a MySQL database migrated with `go run ./cmd/sample migrate`.
 run:
 	go run ./cmd/sample serve
 

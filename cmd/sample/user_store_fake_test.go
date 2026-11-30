@@ -1,0 +1,85 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"sync"
+)
+
+// fakeUserStore is the userStore in memory, for the service's unit tests.
+// It behaves like userDBStore: creation order, sequential IDs,
+// ErrUserNotFound for an ID it does not hold.
+type fakeUserStore struct {
+	mu     sync.Mutex
+	users  []User
+	nextID int
+}
+
+func newFakeUserStore() *fakeUserStore { return &fakeUserStore{nextID: 1} }
+
+func (s *fakeUserStore) List(ctx context.Context) ([]User, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.users), nil
+}
+
+func (s *fakeUserStore) Get(ctx context.Context, id string) (User, error) {
+	if err := ctx.Err(); err != nil {
+		return User{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(id)
+	if i < 0 {
+		return User{}, ErrUserNotFound.Wrap(nil, "user "+id)
+	}
+	return s.users[i], nil
+}
+
+func (s *fakeUserStore) Create(ctx context.Context, name string) (User, error) {
+	if err := ctx.Err(); err != nil {
+		return User{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := User{ID: strconv.Itoa(s.nextID), Name: name}
+	s.nextID++
+	s.users = append(s.users, u)
+	return u, nil
+}
+
+func (s *fakeUserStore) Update(ctx context.Context, u User) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(u.ID)
+	if i < 0 {
+		return ErrUserNotFound.Wrap(nil, "user "+u.ID)
+	}
+	s.users[i] = u
+	return nil
+}
+
+func (s *fakeUserStore) Delete(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(id)
+	if i < 0 {
+		return ErrUserNotFound.Wrap(nil, "user "+id)
+	}
+	s.users = slices.Delete(s.users, i, i+1)
+	return nil
+}
+
+func (s *fakeUserStore) index(id string) int {
+	return slices.IndexFunc(s.users, func(u User) bool { return u.ID == id })
+}

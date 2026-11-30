@@ -14,7 +14,7 @@ The library is organised in three layers. Imports may only point downward: role 
 
 Within the foundation layer, `config`, `log`, `errx` and `version` do not import each other or `app`, even in their tests, so each one can be used on its own. Each may import only the standard library, exactly `cobra` and `pflag` (and `viper`, in `config` only), and its own subpackages; tests may also use testify. Only `app`, the start-up pipeline, imports the other four to assemble them. `app` also holds the lifecycle runner, which uses exactly `golang.org/x/sync/errgroup` (no other `golang.org/x/sync` package), as the spec prescribes. Every package may import its own subpackages.
 
-Heavy dependencies such as gin, gorm, go-redis, casbin and asynq belong to the capability and role packages that need them, never to the foundation layer. gin appears only in `middleware`, `httpx` and HTTP handlers; OpenTelemetry and Prometheus only in `obs`; the sample's service layer (`cmd/sample/user_service.go`) imports neither gin nor `net/http`.
+Heavy dependencies such as gin, gorm, go-redis, casbin and asynq belong to the capability and role packages that need them, never to the foundation layer. gin appears only in `middleware`, `httpx` and HTTP handlers; OpenTelemetry and Prometheus only in `obs`; gorm only in `db` and in store implementations, goose only in `db`; testcontainers only in `testkit`, which only tests import; the sample's service layer (`cmd/sample/user_service.go`) imports neither gin nor `net/http`, nor gorm nor `db`: it reaches users through its store interface.
 
 `make lint` enforces these rules with golangci-lint's `depguard` (see `.golangci.yml`). Packages without code yet are placeholders until their stages land.
 
@@ -23,13 +23,23 @@ Heavy dependencies such as gin, gorm, go-redis, casbin and asynq belong to the c
 | Target | What it does |
 |---|---|
 | `make build` | `go build ./...` |
-| `make test` | `go test -race ./...` |
+| `make test` | `go test -race ./...`; the integration tests start MySQL in containers, so it needs a Docker daemon |
 | `make lint` | golangci-lint (linters, `depguard` layering, `gofumpt` formatting) and `govulncheck` |
-| `make gen` | `go generate ./...`; regenerates `docs/errcodes.md` from the sample's error code registry |
-| `make run` | `go run ./cmd/sample serve`: the sample service (HTTP API on `http.addr`, default `:8080`, management port on `admin.addr`, default `:8081`, plus a placeholder component), until SIGINT or SIGTERM |
+| `make gen` | `go generate ./...`; regenerates `docs/errcodes.md` from the sample's error code registry and the sample's store mock (`go tool mockgen`, pinned in `go.mod`) |
+| `make run` | `go run ./cmd/sample serve`: the sample service (HTTP API on `http.addr`, default `:8080`, management port on `admin.addr`, default `:8081`, plus a placeholder component), until SIGINT or SIGTERM; set `SAMPLE_DB_DSN` to a MySQL database first brought up to date with `go run ./cmd/sample migrate` |
 | `make docker` | no-op until there is an image to build |
 
-`serve` runs the tracer (`tracing`), the management server component (`admin`), the HTTP server component (`http`), a placeholder component (`second`) and the drain (`drain`), and stops them in reverse start order within `shutdown.timeout` (default `30s`; `config print` and the start-up log show durations in nanoseconds, such as `30000000000`); requests in flight finish before the HTTP server stops. To demonstrate the failure paths, `serve` reads four variables that only it uses: `SAMPLE_DEMO_FAIL=200ms` makes the placeholder fail after that long, `SAMPLE_DEMO_HANG=true` makes it hang when stopped, `SAMPLE_DEMO_ROUTES=true` adds `/demo/error` (an unregistered error), `/demo/panic`, `/demo/late?fail=error|panic` (a failure after the response is written) and `/demo/slow?wait=300ms`, and `SAMPLE_DEMO_CHECKS=db:ok,redis:fail,cache:hang` registers readiness checks that always pass, always fail or never return.
+`serve` opens the database, then runs the tracer (`tracing`), the management server component (`admin`), the HTTP server component (`http`), a placeholder component (`second`) and the drain (`drain`), and stops them in reverse start order within `shutdown.timeout` (default `30s`; `config print` and the start-up log show durations in nanoseconds, such as `30000000000`); requests in flight finish before the HTTP server stops. To demonstrate the failure paths, `serve` reads four variables that only it uses: `SAMPLE_DEMO_FAIL=200ms` makes the placeholder fail after that long, `SAMPLE_DEMO_HANG=true` makes it hang when stopped, `SAMPLE_DEMO_ROUTES=true` adds `/demo/error` (an unregistered error), `/demo/panic`, `/demo/late?fail=error|panic` (a failure after the response is written) and `/demo/slow?wait=300ms`, and `SAMPLE_DEMO_CHECKS=db:ok,redis:fail,cache:hang` registers readiness checks that always pass, always fail or never return, besides the real `db` check.
+
+## Database
+
+`db` opens the connection pool (gorm over MySQL) from the `db.*` options block: `db.dsn` (a secret, redacted when printed; required by the subcommands that use the database, not by the others), `db.max_open_conns` (default `100`), `db.max_idle_conns` (`10`), `db.conn_max_lifetime` (`1h`), `db.conn_max_idle_time` (`10m`) and `db.slow_threshold` (`200ms`). `db.Open` does not contact the server, so a database that is down shows in readiness rather than as a start-up failure. Every statement is logged through slog with the context's `trace_id`, with placeholders and never values: `sql` at debug level, `slow sql` at warn level with `slow: true` when it takes longer than `db.slow_threshold`, `sql failed` at error level. Every call is a client span (`db.query`, `db.create`, ...) in the request's trace. `db.Ping` is the readiness check: `serve` registers it as `db`, so `/readyz` fails while the database is unreachable and `/livez` stays up.
+
+The sample's users live in MySQL, layered handler → service → store. The store interface (`userStore`) belongs to the sample, not the library; the sample implements it over gorm (`userDBStore`), in memory for the service's unit tests (`fakeUserStore`), and generates a mock from it (`go generate`). Dependencies go through constructors; there is no package-level store. The store returns database failures as `100005 database error`, so no SQL reaches a response; the details go to the log. A call cut short by the request's own context is not a database failure: it goes up unchanged, so with the `timeout` middleware it answers `100008 request timed out` (504). User IDs are canonical: `/users/01` names no user.
+
+`sample migrate --db.dsn=...` brings the database to the latest version with the goose SQL files in `cmd/sample/migrations`, embedded in the binary (`db.Migrate`); it runs the same start-up pipeline as every subcommand and is safe to run again. Run it before `serve`, as a step of its own in the deployment (a job or init step), never from every replica: migrations of one database must run one at a time, and `migrate` takes no lock to serialise concurrent runs.
+
+`testkit` is the test support: `StartMySQL` runs MySQL in a container (`NewDatabase` gives each test a fresh database, `Stop` simulates an outage), `Start` and `Run` run the program under test as a subprocess and read its JSON log lines, and `Do`, `AssertOK` and `AssertFail` check the response envelope, every field present (`code` a number, `data` possibly null). Its I/O functions take a context first and stop when it is done. The store's database implementation is tested on real MySQL, the service on the fake; both suites run in `make test`.
 
 ## HTTP
 
@@ -55,4 +65,4 @@ The Go toolchain is pinned by the `toolchain` line in `go.mod`. Lint tools are p
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request: `make lint`, `make test` (which also fails when `docs/errcodes.md` differs from the sample's `errcodes` export), `make build`, and a check that every commit subject follows [Conventional Commits](https://www.conventionalcommits.org) (`scripts/check-commits.sh`).
+`.github/workflows/ci.yml` runs on every push and pull request: `make lint`, `make test` (on the runner's Docker daemon, which the MySQL containers use; it also fails when `docs/errcodes.md` differs from the sample's `errcodes` export), `make build`, and a check that every commit subject follows [Conventional Commits](https://www.conventionalcommits.org) (`scripts/check-commits.sh`).
