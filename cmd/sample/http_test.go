@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -469,4 +470,40 @@ func TestFailureAfterTheResponseIsWrittenOnlyLogs(t *testing.T) {
 			assert.Contains(t, msgs, msg)
 		})
 	}
+}
+
+func TestClientDisconnectIsNotAnInternalError(t *testing.T) {
+	s, base, admin := startBoth(t, demoRoutes)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/demo/slow?wait=5s", nil)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+	waiting := s.waitFor(t, "demo slow request waiting", "")
+
+	cancel() // the client goes away while the handler waits on a dependency
+	require.ErrorIs(t, <-done, context.Canceled)
+
+	lines := requestLogs(t, s, waiting.TraceID)
+	var failed []logLine
+	for _, l := range lines {
+		assert.NotEqual(t, "ERROR", l.Level, "a client going away is not a server fault: %s", l.raw)
+		if l.Msg == "request failed" {
+			failed = append(failed, l)
+		}
+	}
+	require.Len(t, failed, 1)
+	assert.Equal(t, "WARN", failed[0].Level)
+	assert.Contains(t, failed[0].raw, `"code":100010`)
+	assert.Equal(t, 499, lines[len(lines)-1].Status, "the access log records 499 (client closed request)")
+	after := scrape(t, admin)
+	assert.Equal(t, float64(1), after[`http_server_requests_total{method="GET",route="/demo/slow",status="499"}`])
+	assert.Zero(t, after[`http_server_requests_total{method="GET",route="/demo/slow",status="500"}`])
 }

@@ -32,6 +32,9 @@ var (
 	ErrMethodNotAllowed = register(100007, http.StatusMethodNotAllowed, "method not allowed")
 	ErrRequestTimeout   = register(100008, http.StatusGatewayTimeout, "request timed out")
 	ErrTooManyRequests  = register(100009, http.StatusTooManyRequests, "too many requests")
+	// ErrClientClosedRequest is a request whose client went away before it
+	// was answered; 499 is the de facto status for it (no standard one exists).
+	ErrClientClosedRequest = register(100010, 499, "client closed request")
 )
 
 // Code is a registered error code. It is itself an error, so a registered
