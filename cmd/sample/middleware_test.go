@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -203,5 +204,19 @@ func TestInvalidMiddlewareOptionsAreRejected(t *testing.T) {
 			assert.NotEqual(t, 0, r.code)
 			assert.Contains(t, r.stderr, tt.want)
 		})
+	}
+}
+
+func TestNonFiniteRateLimitRateIsRejected(t *testing.T) {
+	for _, rate := range []string{"+Inf", "NaN", "-Inf"} {
+		for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"config", "print"}} {
+			t.Run(rate+" "+strings.Join(command, " "), func(t *testing.T) {
+				r := run(t, nil, append(command, "--middleware.ratelimit.rate="+rate)...)
+
+				assert.NotEqual(t, 0, r.code)
+				assert.Contains(t, r.stderr, "middleware.ratelimit.rate")
+				assert.Empty(t, r.stdout, "validation fails before the subcommand runs")
+			})
+		}
 	}
 }
