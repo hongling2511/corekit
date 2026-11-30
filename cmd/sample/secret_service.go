@@ -1,0 +1,84 @@
+package main
+
+import "context"
+
+// Secret is a sample resource that belongs to a user. It is only a record
+// here: nothing issues or checks secrets.
+type Secret struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+	Name   string `json:"name"`
+}
+
+// CreateSecret is the input to secretService.Create.
+type CreateSecret struct {
+	UserID string
+	Name   string
+}
+
+// RenameSecret is the input to secretService.Rename.
+type RenameSecret struct {
+	Name string
+}
+
+// secretService manages secrets. Where one call takes several store calls,
+// it runs them in one transaction. Its userStore reads the database, not a
+// cache, so the check that a secret's user exists is made in that
+// transaction.
+type secretService struct {
+	tx      transactor
+	users   userStore
+	secrets secretStore
+}
+
+func newSecretService(tx transactor, users userStore, secrets secretStore) *secretService {
+	return &secretService{tx: tx, users: users, secrets: secrets}
+}
+
+// List returns every secret in creation order.
+func (s *secretService) List(ctx context.Context) ([]Secret, error) { return s.secrets.List(ctx) }
+
+// Get returns the secret with id, or ErrSecretNotFound.
+func (s *secretService) Get(ctx context.Context, id string) (Secret, error) {
+	return s.secrets.Get(ctx, id)
+}
+
+// Create adds a secret to a user and returns it with its new ID, or
+// returns ErrUserNotFound.
+func (s *secretService) Create(ctx context.Context, in CreateSecret) (Secret, error) {
+	var created Secret
+	err := s.tx.Transaction(ctx, func(ctx context.Context) error {
+		if _, err := s.users.Get(ctx, in.UserID); err != nil {
+			return err
+		}
+		var err error
+		created, err = s.secrets.Create(ctx, in.UserID, in.Name)
+		return err
+	})
+	if err != nil {
+		return Secret{}, err
+	}
+	return created, nil
+}
+
+// Rename renames the secret with id and returns it, or ErrSecretNotFound.
+func (s *secretService) Rename(ctx context.Context, id string, in RenameSecret) (Secret, error) {
+	var renamed Secret
+	err := s.tx.Transaction(ctx, func(ctx context.Context) error {
+		if err := s.secrets.Rename(ctx, id, in.Name); err != nil {
+			return err
+		}
+		var err error
+		renamed, err = s.secrets.Get(ctx, id)
+		return err
+	})
+	if err != nil {
+		return Secret{}, err
+	}
+	return renamed, nil
+}
+
+// Delete removes the secret with id, or returns ErrSecretNotFound.
+func (s *secretService) Delete(ctx context.Context, id string) error {
+	return s.secrets.Delete(ctx, id)
+}

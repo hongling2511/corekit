@@ -58,7 +58,7 @@ func TestOptionsWithoutADriverOpenMySQL(t *testing.T) {
 	files, err := migrations("mysql")
 	require.NoError(t, err)
 	require.NoError(t, db.Migrate(ctx, g, files))
-	ada, err := newUserDBStore(g).Create(ctx, "ada")
+	ada, err := newUserDBStore(db.NewTxManager(g)).Create(ctx, "ada")
 	require.NoError(t, err)
 	assert.Equal(t, "ada", ada.Name)
 
@@ -84,7 +84,7 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		files, err := migrations(driver)
 		require.NoError(t, err)
 		require.NoError(t, db.Migrate(ctx, g, files))
-		return newUserDBStore(g)
+		return newUserDBStore(db.NewTxManager(g))
 	}
 
 	t.Run("creates, lists and gets users", func(t *testing.T) {
@@ -136,7 +136,7 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		s := newStore(t)
 		const big = "9223372036854775808" // 2^63
 		key, _ := strconv.ParseUint(big, 10, 64)
-		require.NoError(t, s.db.Exec("INSERT INTO users (id, name) VALUES (?, ?)", key, "existing").Error)
+		require.NoError(t, s.tx.Conn(ctx).Exec("INSERT INTO users (id, name) VALUES (?, ?)", key, "existing").Error)
 
 		users, err := s.List(ctx)
 		require.NoError(t, err)
@@ -165,7 +165,7 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		}
 	})
 	t.Run("reports a database failure as the database error code", func(t *testing.T) {
-		s := newUserDBStore(open(t)) // never migrated: there is no users table
+		s := newUserDBStore(db.NewTxManager(open(t))) // never migrated: there is no users table
 
 		_, listErr := s.List(ctx)
 		_, getErr := s.Get(ctx, "1")

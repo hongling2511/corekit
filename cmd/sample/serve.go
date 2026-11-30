@@ -100,17 +100,22 @@ func serveCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
-			var store userStore = newUserDBStore(database)
+			tx := db.NewTxManager(database)
+			dbUsers := newUserDBStore(tx)
+			var store userStore = dbUsers
 			var cache *redis.Client
 			if opts.Redis.Addr != "" {
 				cache = redisx.New(&opts.Redis, tracer)
 				defer func() { _ = cache.Close() }()
 				store = newCachedUserStore(store, cache)
 			}
-			users := &userHandler{svc: newUserService(store)}
+			secretStore := newSecretDBStore(tx)
+			users := &userHandler{svc: newUserService(tx, store, secretStore)}
+			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
 				users.routes(r)
+				secrets.routes(r)
 				if demo {
 					addDemoRoutes(r)
 				}

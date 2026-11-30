@@ -2,7 +2,9 @@
 // PostgreSQL, chosen by an embeddable options block, logging its SQL through
 // log/slog (with the trace_id of the context and a slow-query mark),
 // tracing every call as a child span of the caller's, with a readiness
-// check (Ping) and migrations embedded in the binary (Migrate).
+// check (Ping), migrations embedded in the binary (Migrate) and a
+// transaction manager that carries a transaction in the context
+// (TxManager).
 //
 // The Store interfaces that use the pool belong to the business project,
 // not to this package.
