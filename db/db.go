@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/pressly/goose/v3"
 	"github.com/spf13/pflag"
 	gormmysql "gorm.io/driver/mysql"
 	gormpostgres "gorm.io/driver/postgres"
@@ -79,21 +80,12 @@ func (o *Options) Complete() error { return nil }
 // Open rejects it.
 func (o *Options) Validate() error {
 	var errs []error
-	switch o.Driver {
-	case driverMySQL:
-		if o.DSN != "" {
-			if _, err := parseMySQLDSN(o.DSN); err != nil {
-				errs = append(errs, err)
-			}
+	if d, err := lookupDriver(o.Driver); err != nil {
+		errs = append(errs, err)
+	} else if o.DSN != "" {
+		if _, err := d.dialector(o.DSN); err != nil {
+			errs = append(errs, err)
 		}
-	case driverPostgres:
-		if o.DSN != "" {
-			if _, err := parsePostgresDSN(o.DSN); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	default:
-		errs = append(errs, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", o.Driver))
 	}
 	for _, n := range []struct {
 		key string
@@ -136,7 +128,11 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	if opts.DSN == "" {
 		return nil, errors.New("db.dsn: must not be empty")
 	}
-	dialector, err := newDialector(opts)
+	d, err := lookupDriver(opts.Driver)
+	if err != nil {
+		return nil, err
+	}
+	dialector, err := d.dialector(opts.DSN)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +148,7 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	if tracer != nil {
-		if err := registerTracing(g, tracer, systemNames[opts.Driver]); err != nil {
+		if err := registerTracing(g, tracer, d.system); err != nil {
 			_ = sqlDB.Close()
 			return nil, err
 		}
@@ -164,50 +160,47 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	return g, nil
 }
 
-// systemNames are the OpenTelemetry db.system.name values of the drivers.
-var systemNames = map[string]string{driverMySQL: "mysql", driverPostgres: "postgresql"}
+// driver is what Open, Validate and Migrate need of one database.
+type driver struct {
+	// dialector parses dsn into the gorm dialector; it does not contact
+	// the server. The DSN holds the password: its error names the key,
+	// never the value.
+	dialector func(dsn string) (gorm.Dialector, error)
+	system    string        // the OpenTelemetry db.system.name
+	goose     goose.Dialect // the dialect of the migrations
+}
 
-// newDialector returns the gorm dialector of opts.Driver. Neither contacts
-// the server.
-func newDialector(opts *Options) (gorm.Dialector, error) {
-	switch opts.Driver {
+// lookupDriver returns the driver named name: an Options.Driver value, or
+// the name of the gorm dialector Open returns, which is the same.
+func lookupDriver(name string) (driver, error) {
+	switch name {
 	case driverMySQL:
-		cfg, err := parseMySQLDSN(opts.DSN)
-		if err != nil {
-			return nil, err
-		}
-		cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
-		// Skipping the version query keeps Open off the network; the dialect
-		// then assumes MySQL 8 or later.
-		return gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), nil
+		return driver{dialector: mysqlDialector, system: "mysql", goose: goose.DialectMySQL}, nil
 	case driverPostgres:
-		if _, err := parsePostgresDSN(opts.DSN); err != nil {
-			return nil, err
-		}
-		return gormpostgres.New(gormpostgres.Config{DSN: opts.DSN}), nil
+		return driver{dialector: postgresDialector, system: "postgresql", goose: goose.DialectPostgres}, nil
 	default:
-		return nil, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", opts.Driver)
+		return driver{}, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", name)
 	}
 }
 
-// parseMySQLDSN parses a MySQL DSN. The DSN holds the password: the error
-// names the key, never the value.
-func parseMySQLDSN(dsn string) (*mysql.Config, error) {
+func mysqlDialector(dsn string) (gorm.Dialector, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return nil, errors.New("db.dsn: invalid MySQL data source name")
 	}
-	return cfg, nil
+	cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
+	// Skipping the version query keeps Open off the network; the dialect
+	// then assumes MySQL 8 or later.
+	return gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), nil
 }
 
-// parsePostgresDSN parses a PostgreSQL DSN, a URL or key=value pairs. The
-// DSN holds the password: the error names the key, never the value.
-func parsePostgresDSN(dsn string) (*pgx.ConnConfig, error) {
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
+// postgresDialector takes a URL or key=value pairs. Like libpq, pgx fills
+// in what the DSN leaves out from the PG* environment variables.
+func postgresDialector(dsn string) (gorm.Dialector, error) {
+	if _, err := pgx.ParseConfig(dsn); err != nil {
 		return nil, errors.New("db.dsn: invalid PostgreSQL data source name")
 	}
-	return cfg, nil
+	return gormpostgres.New(gormpostgres.Config{DSN: dsn}), nil
 }
 
 // Ping reports whether the server answers, giving up when ctx is done. It

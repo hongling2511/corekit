@@ -14,7 +14,7 @@ import (
 //go:embed migrations/*/*.sql
 var migrationFiles embed.FS
 
-// migrations returns the migrations of the database driver names.
+// migrations returns the embedded migrations written for driver, a db.driver value.
 func migrations(driver string) (fs.FS, error) {
 	return fs.Sub(migrationFiles, path.Join("migrations", driver))
 }
