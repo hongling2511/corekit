@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -30,8 +31,8 @@ func (o *RateLimitOptions) addFlags(fs *pflag.FlagSet) {
 
 func (o *RateLimitOptions) validate() []error {
 	var errs []error
-	if !(o.Rate > 0) { // also rejects NaN
-		errs = append(errs, fmt.Errorf("middleware.ratelimit.rate: invalid value %v, want a positive number", o.Rate))
+	if !(o.Rate > 0) || math.IsInf(o.Rate, 1) { // !(> 0) also rejects NaN
+		errs = append(errs, fmt.Errorf("middleware.ratelimit.rate: invalid value %v, want a finite positive number", o.Rate))
 	}
 	if o.Burst < 1 {
 		errs = append(errs, errors.New("middleware.ratelimit.burst: must be at least 1"))
