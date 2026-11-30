@@ -2,6 +2,7 @@ package testkit_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -95,6 +96,59 @@ func envelopeServer(t *testing.T, body string) *httptest.Server {
 	return srv
 }
 
+// handMade is a Response as Do would build it for body, without the checks
+// Do makes, so the assertions are tested on their own.
+func handMade(status int, body string) testkit.Response {
+	r := testkit.Response{Status: status, Header: http.Header{"X-Trace-Id": {"trace"}}, Raw: body}
+	_ = json.Unmarshal([]byte(body), &r.Body)
+	return r
+}
+
+func TestDoRejectsWhatIsNotAnEnvelope(t *testing.T) {
+	for _, tt := range []struct {
+		desc, body string
+		ok         bool
+	}{
+		{desc: "success, null data", body: `{"code":0,"message":"OK","data":null,"trace_id":"trace"}`, ok: true},
+		{desc: "list", body: `{"code":0,"message":"OK","data":{"items":[],"total":0},"trace_id":"trace"}`, ok: true},
+		{desc: "failure", body: `{"code":110001,"message":"user not found","data":null,"trace_id":"trace"}`, ok: true},
+		{desc: "top-level null", body: `null`},
+		{desc: "not an object", body: `[0]`},
+		{desc: "string code", body: `{"code":"0","message":"OK","data":{"items":[],"total":0},"trace_id":"trace"}`},
+		{desc: "fractional code", body: `{"code":0.5,"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "no code", body: `{"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "null code", body: `{"code":null,"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "number message", body: `{"code":0,"message":1,"data":null,"trace_id":"trace"}`},
+		{desc: "number trace_id", body: `{"code":0,"message":"OK","data":null,"trace_id":1}`},
+	} {
+		t.Run(tt.desc, func(t *testing.T) {
+			url := envelopeServer(t, tt.body).URL
+
+			var r testkit.Response
+			failed := record(t, func(tb testing.TB) { r = testkit.Do(t.Context(), tb, http.MethodGet, url, "") })
+
+			assert.Equal(t, !tt.ok, failed)
+			if tt.ok {
+				assert.Equal(t, tt.body, r.Raw)
+				assert.Equal(t, handMade(http.StatusOK, tt.body).Body, r.Body, "the body read is the envelope sent")
+			}
+		})
+	}
+}
+
+func TestRunDoesNotWaitPastTheDeadlineForADescendantHoldingItsOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+
+	// The shell is killed at the deadline; the sleep it started keeps its
+	// stdout open.
+	r := testkit.Run(ctx, t, "/bin/sh", nil, "-c", "sleep 3 & wait")
+
+	assert.Less(t, time.Since(began), 2*time.Second)
+	assert.NotEqual(t, 0, r.Code)
+}
+
 func TestAssertOKRequiresEveryEnvelopeField(t *testing.T) {
 	for _, tt := range []struct {
 		desc, body string
@@ -109,7 +163,7 @@ func TestAssertOKRequiresEveryEnvelopeField(t *testing.T) {
 		{desc: "no message", body: `{"code":0,"data":null,"trace_id":"trace"}`},
 	} {
 		t.Run(tt.desc, func(t *testing.T) {
-			r := testkit.Do(t.Context(), t, http.MethodGet, envelopeServer(t, tt.body).URL, "")
+			r := handMade(http.StatusOK, tt.body)
 
 			var ok bool
 			failed := record(t, func(tb testing.TB) { ok = testkit.AssertOK(tb, r, nil) })
@@ -131,8 +185,7 @@ func TestAssertFailRequiresEveryEnvelopeField(t *testing.T) {
 		{desc: "no code", body: `{"message":"user not found","data":null,"trace_id":"trace"}`},
 	} {
 		t.Run(tt.desc, func(t *testing.T) {
-			r := testkit.Do(t.Context(), t, http.MethodGet, envelopeServer(t, tt.body).URL, "")
-			r.Status = http.StatusNotFound
+			r := handMade(http.StatusNotFound, tt.body)
 
 			var ok bool
 			failed := record(t, func(tb testing.TB) { ok = testkit.AssertFail(tb, r, http.StatusNotFound, 110001, "user not found") })

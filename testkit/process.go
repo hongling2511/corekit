@@ -41,16 +41,28 @@ func Run(ctx context.Context, t testing.TB, binary string, env []string, args ..
 	return Result{Code: code, Stdout: stdout.String(), Stderr: stderr.String()}
 }
 
+// pipeWait bounds how long, once the program has exited or been killed, Run
+// and Start wait for its output to close.
+const pipeWait = 500 * time.Millisecond
+
+// command returns the program, killed when ctx is done. Only the program
+// itself is killed: a process it started lives on, and once pipeWait has
+// passed its output is no longer read or waited for.
 func command(ctx context.Context, t testing.TB, binary string, env, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.WaitDelay = pipeWait
 	cmd.Dir = t.TempDir()
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
 	return cmd
 }
 
-// exitCode returns the exit code err reports (-1 for a signal), or err when
-// the program could not run.
+// exitCode returns the exit code err reports (-1 for a signal, 0 for a
+// program that succeeded while a process it started kept its output open
+// past pipeWait), or err when the program could not run.
 func exitCode(err error) (int, error) {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return 0, nil // the program succeeded; a process it started held its output
+	}
 	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) {
 		return exitErr.ExitCode(), nil
 	}

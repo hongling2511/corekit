@@ -3,6 +3,7 @@ package testkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -31,7 +32,9 @@ type Response struct {
 
 // Do sends method url with body (none when empty, JSON otherwise) and the
 // header name/value pairs, and decodes the envelope. It fails t when the
-// request fails, ctx included, or the body is not a JSON object.
+// request fails, ctx included, or the body is not an envelope: not a JSON
+// object, no integer code, or a field of the wrong type. data may be
+// missing or null; AssertOK and AssertFail check the fields in full.
 func Do(ctx context.Context, t testing.TB, method, url, body string, header ...string) Response {
 	t.Helper()
 	var rd io.Reader
@@ -59,13 +62,9 @@ func Do(ctx context.Context, t testing.TB, method, url, body string, header ...s
 		t.Fatalf("%s %s: read body: %v", method, url, err)
 	}
 	r := Response{Status: resp.StatusCode, Header: resp.Header, Raw: string(raw)}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil {
-		t.Fatalf("%s %s: the body is not a JSON object: %v; body: %s", method, url, err, raw)
+	if err := decodeEnvelope(raw, &r.Body); err != nil {
+		t.Fatalf("%s %s: the body is not an envelope: %v; body: %s", method, url, err, raw)
 	}
-	// A field of the wrong type stays zero here; AssertOK and AssertFail
-	// check the fields themselves.
-	_ = json.Unmarshal(raw, &r.Body)
 	return r
 }
 
@@ -97,6 +96,23 @@ func AssertFail(t testing.TB, r Response, status, code int, message string) bool
 	ok = check(t, r.Body.Message == message, "message %q, want %q", r.Body.Message, message) && ok
 	ok = check(t, string(r.Body.Data) == "null", "data %s, want null", r.Body.Data) && ok
 	return checkTraceID(t, r) && ok
+}
+
+// decodeEnvelope decodes raw into env, rejecting what a zero field would
+// otherwise pass for: a body that is not an object (null included), a
+// missing or null code, a field of the wrong type.
+func decodeEnvelope(raw []byte, env *Envelope) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("null, not an object")
+	}
+	if code, ok := fields["code"]; !ok || string(code) == "null" {
+		return errors.New("no code")
+	}
+	return json.Unmarshal(raw, env)
 }
 
 // checkFields checks that the body has every envelope field, its code being
