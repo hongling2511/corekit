@@ -44,7 +44,7 @@ type Server struct {
 func New(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, routes func(r gin.IRouter), optional ...gin.HandlerFunc) *Server {
 	s := &Server{opts: *opts}
 	engine := gin.New()
-	engine.Use(s.keepConnContext, middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
+	engine.Use(s.keepOriginalRequest, middleware.Recovery(Fail), middleware.Tracing(tracer), middleware.AccessLog(), middleware.Metrics(metrics))
 	engine.Use(optional...)
 	// No automatic redirects (/users/ → /users, case or path fixes): such a
 	// path is unmatched and answers with the envelope like any other.
@@ -102,18 +102,18 @@ func (s *Server) Start(ctx context.Context) error {
 // finish, giving up when ctx is done.
 func (s *Server) Stop(ctx context.Context) error { return s.srv.Shutdown(ctx) }
 
-// connKey is the gin key of the request as net/http handed it to the
-// server: its context, before any middleware derived its own, and the
-// server.
-type connKey struct{}
+// originalRequestKey is the gin key of the request as net/http handed it to
+// the server: its context, before any middleware derived its own, and
+// whether Start is closing the server at once.
+type originalRequestKey struct{}
 
-type conn struct {
-	ctx    context.Context
-	server *Server
+type originalRequest struct {
+	ctx     context.Context
+	closing *atomic.Bool
 }
 
-func (s *Server) keepConnContext(c *gin.Context) {
-	c.Set(connKey{}, conn{ctx: c.Request.Context(), server: s})
+func (s *Server) keepOriginalRequest(c *gin.Context) {
+	c.Set(originalRequestKey{}, originalRequest{ctx: c.Request.Context(), closing: &s.closing})
 }
 
 // clientGone reports whether the request was cancelled because its client
@@ -123,11 +123,11 @@ func (s *Server) keepConnContext(c *gin.Context) {
 // server closing at once (see Start) are not the client's doing.
 //
 // What it cannot tell apart: a program that serves Server through its own
-// http.Server and cancels that server's BaseContext without a cause; and a
-// client that only closes its sending side, which net/http itself takes for
-// the connection ending.
+// http.Server and closes that server, or cancels its BaseContext without a
+// cause; and a client that only closes its sending side, which net/http
+// itself takes for the connection ending.
 func clientGone(c *gin.Context) bool {
-	v, _ := c.Get(connKey{})
-	cn, ok := v.(conn)
-	return ok && context.Cause(cn.ctx) == context.Canceled && !cn.server.closing.Load()
+	v, _ := c.Get(originalRequestKey{})
+	r, ok := v.(originalRequest)
+	return ok && context.Cause(r.ctx) == context.Canceled && !r.closing.Load()
 }

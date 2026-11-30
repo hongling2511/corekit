@@ -47,6 +47,7 @@ func (l *lockedBuffer) String() string {
 // harness is an httpx.Server whose route GET /wait waits until its request
 // context ends, then fails with that context's error, as a call into a
 // dependency would. It captures the default logger and the server's metrics.
+// It serves /wait once.
 type harness struct {
 	srv     *httpx.Server
 	admin   *obs.Admin
@@ -106,9 +107,8 @@ func (h *harness) waitForAccessLog(t *testing.T) []logLine {
 	return lines
 }
 
-// assertInternalError checks that /wait was recorded as the internal error
-// it was before the client-closed classification: an ERROR record with code
-// 100001, the access log and the metrics with 500.
+// assertInternalError checks that /wait was recorded as an internal error:
+// an ERROR record with code 100001, the access log and the metrics with 500.
 func (h *harness) assertInternalError(t *testing.T) {
 	t.Helper()
 	h.assertRecorded(t, "ERROR", 100001, http.StatusInternalServerError)
@@ -199,20 +199,26 @@ func TestCancellationOfAContextAMiddlewareDerivedIsNotAClientDisconnect(t *testi
 }
 
 func TestForcedCloseOfTheServerIsNotAClientDisconnect(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
 	opts := httpx.NewOptions()
-	opts.Addr = ln.Addr().String()
-	require.NoError(t, ln.Close())
+	opts.Addr = "127.0.0.1:0"
 	h := newHarness(t, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	started := make(chan error, 1)
 	go func() { started <- h.srv.Start(ctx) }()
-	require.Eventually(t, func() bool { return strings.Contains(h.logs.String(), "http server listening") }, 5*time.Second, 10*time.Millisecond)
+	var addr string
+	require.Eventually(t, func() bool {
+		var l struct {
+			Msg  string `json:"msg"`
+			Addr string `json:"addr"`
+		}
+		_ = json.Unmarshal([]byte(strings.SplitN(h.logs.String(), "\n", 2)[0]), &l)
+		addr = l.Addr
+		return l.Msg == "http server listening"
+	}, 5*time.Second, 10*time.Millisecond)
 	answered := make(chan error, 1)
 	go func() {
-		resp, err := http.Get("http://" + opts.Addr + "/wait")
+		resp, err := http.Get("http://" + addr + "/wait")
 		if err == nil {
 			_ = resp.Body.Close()
 		}
