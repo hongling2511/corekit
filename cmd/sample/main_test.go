@@ -86,7 +86,7 @@ type result struct {
 // run executes the sample binary with args and a clean environment plus env.
 func run(t *testing.T, env []string, args ...string) result {
 	t.Helper()
-	r := testkit.Run(t, sampleBinary(t), env, args...)
+	r := testkit.Run(t.Context(), t, sampleBinary(t), env, args...)
 	return result{code: r.Code, stdout: r.Stdout, stderr: r.Stderr}
 }
 

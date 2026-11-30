@@ -56,11 +56,11 @@ func (m *MySQL) dsn(ctx context.Context, database string) (string, error) {
 }
 
 // NewDatabase creates an empty database with a unique name and returns the
-// DSN that connects to it. The database is dropped when t ends; if the
-// server has been stopped by then, it goes with the container.
-func (m *MySQL) NewDatabase(t testing.TB) string {
+// DSN that connects to it, failing t when that fails or ctx is done. The
+// database is dropped when t ends; if the server has been stopped by then,
+// it goes with the container.
+func (m *MySQL) NewDatabase(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	ctx := t.Context()
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	name := "test_" + hex.EncodeToString(suffix)
@@ -68,7 +68,7 @@ func (m *MySQL) NewDatabase(t testing.TB) string {
 		t.Fatalf("create database: %v", err)
 	}
 	t.Cleanup(func() {
-		// t's context is done by the time cleanups run.
+		// ctx may be done by the time cleanups run.
 		if err := m.exec(context.Background(), "DROP DATABASE IF EXISTS "+name); err != nil {
 			t.Logf("drop database %s: %v", name, err)
 		}

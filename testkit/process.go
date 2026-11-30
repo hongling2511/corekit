@@ -3,6 +3,7 @@ package testkit
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,7 +15,8 @@ import (
 	"time"
 )
 
-// WaitTimeout bounds Process.WaitFor and Process.Exit.
+// WaitTimeout bounds Process.WaitFor and Process.Exit, within the
+// deadline of their context.
 const WaitTimeout = 10 * time.Second
 
 // Result is the outcome of a program run to completion.
@@ -24,10 +26,12 @@ type Result struct {
 }
 
 // Run runs binary with args in a fresh directory, with a clean environment
-// (PATH and a fresh HOME) plus env, and waits for it to exit.
-func Run(t testing.TB, binary string, env []string, args ...string) Result {
+// (PATH and a fresh HOME) plus env, and waits for it to exit. The program
+// is killed when ctx is done; with ctx already done it does not start and t
+// fails.
+func Run(ctx context.Context, t testing.TB, binary string, env []string, args ...string) Result {
 	t.Helper()
-	cmd := command(t, binary, env, args)
+	cmd := command(ctx, t, binary, env, args)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	code, err := exitCode(cmd.Run())
@@ -37,8 +41,8 @@ func Run(t testing.TB, binary string, env []string, args ...string) Result {
 	return Result{Code: code, Stdout: stdout.String(), Stderr: stderr.String()}
 }
 
-func command(t testing.TB, binary string, env, args []string) *exec.Cmd {
-	cmd := exec.Command(binary, args...)
+func command(ctx context.Context, t testing.TB, binary string, env, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
 	return cmd
@@ -77,10 +81,10 @@ type Process struct {
 }
 
 // Start starts binary as Run does, without waiting for it. The process is
-// killed when t ends.
-func Start(t testing.TB, binary string, env []string, args ...string) *Process {
+// killed when ctx is done, and in any case when t ends.
+func Start(ctx context.Context, t testing.TB, binary string, env []string, args ...string) *Process {
 	t.Helper()
-	cmd := command(t, binary, env, args)
+	cmd := command(ctx, t, binary, env, args)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -111,10 +115,12 @@ func Start(t testing.TB, binary string, env []string, args ...string) *Process {
 }
 
 // WaitFor reads stdout lines until one matches and returns it. It fails t
-// when the process exits first or no line matches within WaitTimeout.
-func (p *Process) WaitFor(t testing.TB, match func(Line) bool) Line {
+// when the process exits first, or no line matches within WaitTimeout or
+// before ctx is done.
+func (p *Process) WaitFor(ctx context.Context, t testing.TB, match func(Line) bool) Line {
 	t.Helper()
-	timeout := time.After(WaitTimeout)
+	ctx, cancel := context.WithTimeout(ctx, WaitTimeout)
+	defer cancel()
 	for {
 		select {
 		case l, ok := <-p.lines:
@@ -125,8 +131,8 @@ func (p *Process) WaitFor(t testing.TB, match func(Line) bool) Line {
 			if match(l) {
 				return l
 			}
-		case <-timeout:
-			t.Fatalf("the process did not write the line waited for within %s", WaitTimeout)
+		case <-ctx.Done():
+			t.Fatalf("the process did not write the line waited for: %v", ctx.Err())
 		}
 	}
 }
@@ -134,18 +140,24 @@ func (p *Process) WaitFor(t testing.TB, match func(Line) bool) Line {
 // Seen returns the stdout lines read so far by WaitFor and Exit.
 func (p *Process) Seen() []Line { return p.seen }
 
-// Signal sends sig to the process.
-func (p *Process) Signal(sig os.Signal) error { return p.cmd.Process.Signal(sig) }
+// Signal sends sig to the process, unless ctx is already done.
+func (p *Process) Signal(ctx context.Context, sig os.Signal) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return p.cmd.Process.Signal(sig)
+}
 
 // Stderr returns what the process has written to stderr so far.
 func (p *Process) Stderr() string { return p.stderr.String() }
 
 // Exit reads the remaining stdout lines, waits for the process to exit and
 // returns its exit code, -1 when a signal ended it. It fails t when the
-// process does not exit within WaitTimeout.
-func (p *Process) Exit(t testing.TB) int {
+// process does not exit within WaitTimeout or before ctx is done.
+func (p *Process) Exit(ctx context.Context, t testing.TB) int {
 	t.Helper()
-	timeout := time.After(WaitTimeout)
+	ctx, cancel := context.WithTimeout(ctx, WaitTimeout)
+	defer cancel()
 	for lines := p.lines; lines != nil; {
 		select {
 		case l, ok := <-lines:
@@ -154,15 +166,15 @@ func (p *Process) Exit(t testing.TB) int {
 				break
 			}
 			p.seen = append(p.seen, l)
-		case <-timeout:
-			t.Fatal("the process did not exit")
+		case <-ctx.Done():
+			t.Fatalf("the process did not exit: %v", ctx.Err())
 		}
 	}
 	var err error
 	select {
 	case err = <-p.waited:
-	case <-timeout:
-		t.Fatal("the process did not exit")
+	case <-ctx.Done():
+		t.Fatalf("the process did not exit: %v", ctx.Err())
 	}
 	code, err := exitCode(err)
 	if err != nil {

@@ -1,9 +1,11 @@
 package testkit
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,14 +31,14 @@ type Response struct {
 
 // Do sends method url with body (none when empty, JSON otherwise) and the
 // header name/value pairs, and decodes the envelope. It fails t when the
-// request fails or the body is not an envelope.
-func Do(t testing.TB, method, url, body string, header ...string) Response {
+// request fails, ctx included, or the body is not a JSON object.
+func Do(ctx context.Context, t testing.TB, method, url, body string, header ...string) Response {
 	t.Helper()
 	var rd io.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
 	}
-	req, err := http.NewRequest(method, url, rd)
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,20 +59,26 @@ func Do(t testing.TB, method, url, body string, header ...string) Response {
 		t.Fatalf("%s %s: read body: %v", method, url, err)
 	}
 	r := Response{Status: resp.StatusCode, Header: resp.Header, Raw: string(raw)}
-	if err := json.Unmarshal(raw, &r.Body); err != nil {
-		t.Fatalf("%s %s: the body is not an envelope: %v; body: %s", method, url, err, raw)
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("%s %s: the body is not a JSON object: %v; body: %s", method, url, err, raw)
 	}
+	// A field of the wrong type stays zero here; AssertOK and AssertFail
+	// check the fields themselves.
+	_ = json.Unmarshal(raw, &r.Body)
 	return r
 }
 
-// AssertOK checks that r is a success: status 200, code 0, message "OK",
-// and a trace ID that the X-Trace-Id header repeats. When data is not nil,
+// AssertOK checks that r is a success: status 200, the number 0 as code,
+// message "OK", a data field (null allowed), and a trace ID that the
+// X-Trace-Id header repeats. When data is not nil,
 // it also decodes the envelope's data into it. It reports whether every
 // check passed.
 func AssertOK(t testing.TB, r Response, data any) bool {
 	t.Helper()
 	ok := check(t, r.Status == http.StatusOK, "status %d, want 200; body: %s", r.Status, r.Raw)
-	ok = check(t, r.Body.Code == 0 && r.Body.Message == "OK", "code %d %q, want 0 \"OK\"", r.Body.Code, r.Body.Message) && ok
+	ok = checkFields(t, r, 0) && ok
+	ok = check(t, r.Body.Message == "OK", "message %q, want \"OK\"", r.Body.Message) && ok
 	ok = checkTraceID(t, r) && ok
 	if data != nil {
 		err := json.Unmarshal(r.Body.Data, data)
@@ -85,10 +93,30 @@ func AssertOK(t testing.TB, r Response, data any) bool {
 func AssertFail(t testing.TB, r Response, status, code int, message string) bool {
 	t.Helper()
 	ok := check(t, r.Status == status, "status %d, want %d; body: %s", r.Status, status, r.Raw)
-	ok = check(t, r.Body.Code == code && r.Body.Message == message,
-		"code %d %q, want %d %q", r.Body.Code, r.Body.Message, code, message) && ok
+	ok = checkFields(t, r, code) && ok
+	ok = check(t, r.Body.Message == message, "message %q, want %q", r.Body.Message, message) && ok
 	ok = check(t, string(r.Body.Data) == "null", "data %s, want null", r.Body.Data) && ok
 	return checkTraceID(t, r) && ok
+}
+
+// checkFields checks that the body has every envelope field, its code being
+// the JSON number code: a missing or null field does not pass for a zero.
+func checkFields(t testing.TB, r Response, code int) bool {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(r.Raw), &fields); err != nil {
+		return check(t, false, "body is not a JSON object: %s", r.Raw)
+	}
+	ok := true
+	for _, name := range []string{"code", "message", "data", "trace_id"} {
+		_, present := fields[name]
+		ok = check(t, present, "field %q missing; body: %s", name, r.Raw) && ok
+	}
+	if raw, present := fields["code"]; present {
+		// The integer itself: not a string, not null.
+		ok = check(t, string(raw) == strconv.Itoa(code), "code %s, want the number %d", raw, code) && ok
+	}
+	return ok
 }
 
 func checkTraceID(t testing.TB, r Response) bool {

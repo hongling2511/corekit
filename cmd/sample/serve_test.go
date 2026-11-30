@@ -35,7 +35,7 @@ func startServe(t *testing.T, env []string, args ...string) *serving {
 	t.Helper()
 	dsn := migratedDatabase(t)
 	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn}, args...)
-	return &serving{testkit.Start(t, sampleBinary(t), env, args...)}
+	return &serving{testkit.Start(t.Context(), t, sampleBinary(t), env, args...)}
 }
 
 func toLogLine(l testkit.Line) logLine {
@@ -48,7 +48,7 @@ func toLogLine(l testkit.Line) logLine {
 // and returns it.
 func (s *serving) waitFor(t *testing.T, msg, component string) logLine {
 	t.Helper()
-	return toLogLine(s.WaitFor(t, func(l testkit.Line) bool {
+	return toLogLine(s.WaitFor(t.Context(), t, func(l testkit.Line) bool {
 		return l.String("msg") == msg && (component == "" || l.String("component") == component)
 	}))
 }
@@ -66,7 +66,7 @@ func (s *serving) seen() []logLine {
 // component events ("msg component") it logged.
 func (s *serving) exit(t *testing.T) (code int, events []string) {
 	t.Helper()
-	code = s.Exit(t)
+	code = s.Exit(t.Context(), t)
 	for _, l := range s.seen() {
 		if l.Component != "" {
 			events = append(events, l.Msg+" "+l.Component)
@@ -81,7 +81,7 @@ func TestServeStopsInReverseOrderOnSignal(t *testing.T) {
 			s := startServe(t, nil)
 			s.waitFor(t, "component starting", "second")
 
-			require.NoError(t, s.Signal(sig))
+			require.NoError(t, s.Signal(t.Context(), sig))
 			code, events := s.exit(t)
 
 			assert.Equal(t, 0, code, s.Stderr())
@@ -111,7 +111,7 @@ func TestServeExitsWhenAComponentHangsPastTheShutdownTimeout(t *testing.T) {
 	s.waitFor(t, "component starting", "second")
 
 	began := time.Now()
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, events := s.exit(t)
 
 	assert.NotEqual(t, 0, code)
@@ -165,10 +165,10 @@ func TestServeSecondSignalEndsTheProcessAtOnce(t *testing.T) {
 	s := startServe(t, []string{"SAMPLE_DEMO_HANG=true"}, "--shutdown.timeout=1m")
 	s.waitFor(t, "component starting", "second")
 
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "second")
 	began := time.Now()
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
 	assert.Equal(t, -1, code, "killed by the signal")

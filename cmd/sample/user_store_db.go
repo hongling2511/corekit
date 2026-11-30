@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"gorm.io/gorm"
@@ -21,8 +22,8 @@ func (userRow) TableName() string { return "users" }
 func (r userRow) user() User { return User{ID: strconv.FormatUint(r.ID, 10), Name: r.Name} }
 
 // userDBStore is the userStore over MySQL. Database errors come back as
-// errx.ErrDatabase wrapping the cause: the cause reaches the log, never
-// the response.
+// errx.ErrDatabase wrapping the cause (see dbError): the cause reaches the
+// log, never the response.
 type userDBStore struct {
 	db *gorm.DB
 }
@@ -32,7 +33,7 @@ func newUserDBStore(db *gorm.DB) *userDBStore { return &userDBStore{db: db} }
 func (s *userDBStore) List(ctx context.Context) ([]User, error) {
 	var rows []userRow
 	if err := s.db.WithContext(ctx).Order("id").Find(&rows).Error; err != nil {
-		return nil, errx.ErrDatabase.Wrap(err, "list users")
+		return nil, dbError(ctx, err, "list users")
 	}
 	users := make([]User, len(rows))
 	for i, r := range rows {
@@ -52,7 +53,7 @@ func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
 		return User{}, ErrUserNotFound.Wrap(nil, "user "+id)
 	}
 	if err != nil {
-		return User{}, errx.ErrDatabase.Wrap(err, "get user "+id)
+		return User{}, dbError(ctx, err, "get user "+id)
 	}
 	return r.user(), nil
 }
@@ -60,7 +61,7 @@ func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
 func (s *userDBStore) Create(ctx context.Context, name string) (User, error) {
 	r := userRow{Name: name}
 	if err := s.db.WithContext(ctx).Create(&r).Error; err != nil {
-		return User{}, errx.ErrDatabase.Wrap(err, "create user")
+		return User{}, dbError(ctx, err, "create user")
 	}
 	return r.user(), nil
 }
@@ -73,7 +74,7 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 	db := s.db.WithContext(ctx)
 	res := db.Model(&userRow{ID: key}).Update("name", u.Name)
 	if res.Error != nil {
-		return errx.ErrDatabase.Wrap(res.Error, "update user "+u.ID)
+		return dbError(ctx, res.Error, "update user "+u.ID)
 	}
 	if res.RowsAffected > 0 {
 		return nil
@@ -85,7 +86,7 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 		return ErrUserNotFound.Wrap(nil, "user "+u.ID)
 	}
 	if err != nil {
-		return errx.ErrDatabase.Wrap(err, "update user "+u.ID)
+		return dbError(ctx, err, "update user "+u.ID)
 	}
 	return nil
 }
@@ -97,7 +98,7 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	}
 	res := s.db.WithContext(ctx).Delete(&userRow{}, key)
 	if res.Error != nil {
-		return errx.ErrDatabase.Wrap(res.Error, "delete user "+id)
+		return dbError(ctx, res.Error, "delete user "+id)
 	}
 	if res.RowsAffected == 0 {
 		return ErrUserNotFound.Wrap(nil, "user "+id)
@@ -105,8 +106,24 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// parseID turns a user ID into its key; an ID that is not one names no user.
+// parseID turns a user ID into its key. An ID that is not one, or not in
+// the form the store gives out ("01" for "1"), names no user.
 func parseID(id string) (uint64, bool) {
 	key, err := strconv.ParseUint(id, 10, 64)
-	return key, err == nil && key > 0
+	return key, err == nil && key > 0 && strconv.FormatUint(key, 10) == id
+}
+
+// dbError classifies a failed database call. When the call ended because
+// the caller's context did (the request's deadline passed or its client
+// left), that error goes up unchanged, so the response says so (a timeout
+// answers 504 100008); any other failure is errx.ErrDatabase, whose cause
+// reaches the log, never the response.
+func dbError(ctx context.Context, err error, detail string) error {
+	// gorm's write transaction reports the context error with %v, joined to
+	// the rollback's, so errors.Is cannot find it: a call that failed once
+	// the context was done is put down to the context.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%s: %w (%v)", detail, ctxErr, err)
+	}
+	return errx.ErrDatabase.Wrap(err, detail)
 }

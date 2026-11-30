@@ -151,7 +151,7 @@ func TestSpansAreExportedWithOTLPWhenABackendIsConfigured(t *testing.T) {
 	s, base, _ := startBoth(t, nil, "--tracing.endpoint="+recv.root+"/v1/traces")
 
 	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
 	assert.Equal(t, 0, code, s.Stderr())
@@ -173,7 +173,7 @@ func TestNothingIsExportedWithoutABackend(t *testing.T) {
 	s, base, _ := startBoth(t, []string{"OTEL_EXPORTER_OTLP_ENDPOINT=" + recv.root})
 
 	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 
 	assert.Equal(t, 0, code, s.Stderr())
@@ -205,7 +205,7 @@ func TestTheTraceFlushSharesTheShutdownTimeout(t *testing.T) {
 	s.waitFor(t, "demo slow request waiting", "")
 
 	began := time.Now()
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 	took := time.Since(began)
 

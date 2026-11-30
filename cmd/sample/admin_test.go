@@ -341,7 +341,7 @@ func TestReadinessFailsAtOnceOnStopWhileTheServiceKeepsServingThroughTheDrainWin
 	require.Equal(t, http.StatusOK, ready)
 
 	began := time.Now()
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "draining", "")
 
 	ready, body := get(t, admin+"/readyz")
@@ -397,7 +397,7 @@ func TestAReadinessProbeWaitingOnItsChecksAnswersShuttingDownOnceTheStopBegins(t
 	s.waitFor(t, "demo check running", "") // the probe is waiting on its check
 
 	began := time.Now()
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	got := <-probe
 
 	require.NoError(t, got.err)

@@ -43,7 +43,7 @@ func startHTTP(t *testing.T, env []string, args ...string) (*serving, string) {
 // request sends method url with an optional JSON body and decodes the envelope.
 func request(t *testing.T, method, url, body string, header ...string) testkit.Response {
 	t.Helper()
-	return testkit.Do(t, method, url, body, header...)
+	return testkit.Do(t.Context(), t, method, url, body, header...)
 }
 
 func TestListReturnsItemsAndTotalInTheSuccessEnvelope(t *testing.T) {
@@ -286,7 +286,7 @@ func TestStopFinishesRequestsInFlight(t *testing.T) {
 	}()
 	s.waitFor(t, "demo slow request waiting", "")
 
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "http")
 	_, err := http.Get(base + "/users")
 	require.Error(t, err, "no new connections once stopping")
@@ -383,7 +383,7 @@ func TestStdoutHoldsOnlyJSONLogLines(t *testing.T) {
 	r := request(t, http.MethodGet, base+"/users", "")
 	requestLogs(t, s, r.Body.TraceID)
 
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	_, _ = s.exit(t)
 
 	for _, l := range s.seen() {

@@ -30,7 +30,7 @@ func newDatabase(t *testing.T) string {
 	t.Helper()
 	mysqlOnce.Do(func() { sharedMySQL, mysqlErr = testkit.StartMySQL(context.Background()) })
 	require.NoError(t, mysqlErr, "start MySQL (needs Docker)")
-	return sharedMySQL.NewDatabase(t)
+	return sharedMySQL.NewDatabase(t.Context(), t)
 }
 
 // migratedDatabase returns the DSN of a fresh database that `sample
@@ -153,7 +153,7 @@ func TestUsersAreKeptInTheDatabase(t *testing.T) {
 	assert.Equal(t, "ada lovelace", query(t, dsn, "SELECT name FROM users WHERE id = "+ada.ID))
 
 	// A new process on the same database finds the users where the last left them.
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 	require.Equal(t, 0, code, s.Stderr())
 	_, base = startHTTP(t, nil, "--db.dsn="+dsn)
@@ -209,7 +209,7 @@ func TestReadyzFailsWhenTheDatabaseStopsWhileLivezStaysUp(t *testing.T) {
 	mysql, err := testkit.StartMySQL(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mysql.Terminate(ctx) })
-	dsn := mysql.NewDatabase(t)
+	dsn := mysql.NewDatabase(t.Context(), t)
 	require.Equal(t, 0, run(t, nil, "migrate", "--db.dsn="+dsn).code)
 	s, _, admin := startBoth(t, nil, "--db.dsn="+dsn)
 
@@ -270,7 +270,7 @@ func TestDatabaseCallsJoinTheRequestTrace(t *testing.T) {
 	s, base, _ := startBoth(t, nil, "--tracing.endpoint="+recv.root+"/v1/traces")
 
 	r := request(t, http.MethodGet, base+"/users", "")
-	require.NoError(t, s.Signal(syscall.SIGTERM))
+	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := s.exit(t)
 	require.Equal(t, 0, code, s.Stderr())
 
@@ -287,4 +287,65 @@ func TestDatabaseCallsJoinTheRequestTrace(t *testing.T) {
 	assert.Equal(t, r.Body.TraceID, query.traceID)
 	assert.Equal(t, server.spanID, query.parentID, "the database call is a child of the request's span")
 	assert.Equal(t, uint64(3), query.kind, "a client span")
+}
+
+// lockUsers holds a write lock on the users table of the database dsn names,
+// on a connection of its own, until the returned function releases it.
+func lockUsers(t *testing.T, dsn string) (unlock func()) {
+	t.Helper()
+	pool, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	conn, err := pool.Conn(t.Context())
+	require.NoError(t, err)
+	_, err = conn.ExecContext(t.Context(), "LOCK TABLES users WRITE")
+	require.NoError(t, err)
+	var once sync.Once
+	unlock = func() {
+		once.Do(func() {
+			_, _ = conn.ExecContext(context.Background(), "UNLOCK TABLES")
+			_ = conn.Close()
+			_ = pool.Close()
+		})
+	}
+	t.Cleanup(unlock)
+	return unlock
+}
+
+func TestADatabaseCallCutByTheRequestDeadlineAnswersTimeout(t *testing.T) {
+	dsn := migratedDatabase(t)
+	_, base := startHTTP(t, nil, "--db.dsn="+dsn, "--middleware.enabled=timeout", "--middleware.timeout.duration=200ms")
+	var ada struct{ ID, Name string }
+	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
+
+	unlock := lockUsers(t, dsn)
+	for _, r := range []testkit.Response{
+		request(t, http.MethodGet, base+"/users", ""),
+		request(t, http.MethodGet, base+"/users/"+ada.ID, ""),
+		request(t, http.MethodPost, base+"/users", `{"name": "bob"}`),
+		request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name": "x"}`),
+		request(t, http.MethodDelete, base+"/users/"+ada.ID, ""),
+	} {
+		testkit.AssertFail(t, r, http.StatusGatewayTimeout, 100008, "request timed out")
+	}
+	unlock()
+
+	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/"+ada.ID, ""), nil)
+}
+
+func TestNonCanonicalUserIDsNameNoUser(t *testing.T) {
+	_, base := startHTTP(t, nil)
+	var ada struct{ ID, Name string }
+	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
+	require.Equal(t, "1", ada.ID)
+
+	for _, r := range []testkit.Response{
+		request(t, http.MethodGet, base+"/users/01", ""),
+		request(t, http.MethodPut, base+"/users/01", `{"name": "x"}`),
+		request(t, http.MethodDelete, base+"/users/+1", ""),
+	} {
+		testkit.AssertFail(t, r, http.StatusNotFound, 110001, "user not found")
+	}
+	var got struct{ ID, Name string }
+	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users/1", ""), &got)
+	assert.Equal(t, struct{ ID, Name string }{"1", "ada"}, got, "untouched")
 }
