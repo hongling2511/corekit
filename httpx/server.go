@@ -122,10 +122,20 @@ func (s *Server) keepOriginalRequest(c *gin.Context) {
 // cancelled with a cause (such as a BaseContext cancelled with one) and the
 // server closing at once (see Start) are not the client's doing.
 //
-// What it cannot tell apart: a program that serves Server through its own
-// http.Server and closes that server, or cancels its BaseContext without a
-// cause; and a client that only closes its sending side, which net/http
-// itself takes for the connection ending.
+// The closing flag is read when Fail runs and wins: once Start is closing the
+// server, a request is not the client's doing even if its client went away
+// too.
+//
+// What it cannot tell apart, because net/http cancels the request context
+// the same way, with no cause, in each case:
+//   - a program that serves Server through its own http.Server and closes
+//     that server, or cancels its BaseContext without a cause;
+//   - a client that only closes its sending side and still reads, which
+//     net/http itself takes for the connection ending;
+//   - http.read_timeout cutting off a slow upload while the handler reads the
+//     body: the read fails with an i/o timeout (httpx.Bind answers it with
+//     errx.ErrBind) and the request context is cancelled, so a later failure
+//     with that cancellation counts as the client's.
 func clientGone(c *gin.Context) bool {
 	v, _ := c.Get(originalRequestKey{})
 	r, ok := v.(originalRequest)
