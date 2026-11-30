@@ -14,7 +14,8 @@ import (
 //go:embed migrations/*/*.sql
 var migrationFiles embed.FS
 
-// migrations returns the embedded migrations written for driver, a db.driver value.
+// migrations returns the embedded migrations written for driver: the name
+// of the database opened, "mysql" or "postgres".
 func migrations(driver string) (fs.FS, error) {
 	return fs.Sub(migrationFiles, path.Join("migrations", driver))
 }

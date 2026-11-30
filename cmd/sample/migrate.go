@@ -15,15 +15,16 @@ func migrateCommand(opts *Options) app.Command {
 		Name:  "migrate",
 		Short: "Bring the database to the latest version with the embedded migrations",
 		Run: func(ctx context.Context) error {
-			files, err := migrations(opts.DB.Driver)
-			if err != nil {
-				return err
-			}
 			g, err := db.Open(ctx, &opts.DB, nil)
 			if err != nil {
 				return err
 			}
-			err = db.Migrate(ctx, g, files)
+			// The database opened names the migrations, not db.driver as
+			// written: an empty one opens MySQL.
+			files, err := migrations(g.Name())
+			if err == nil {
+				err = db.Migrate(ctx, g, files)
+			}
 			if cerr := db.Close(context.WithoutCancel(ctx), g); err == nil {
 				err = cerr
 			}

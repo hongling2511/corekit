@@ -162,6 +162,38 @@ func TestMigrateBringsTheDatabaseToTheLatestVersion(t *testing.T) {
 	})
 }
 
+func TestAnEmptyDriverIsMySQL(t *testing.T) {
+	for _, tt := range []struct {
+		desc string
+		args func(t *testing.T) []string
+	}{
+		{"by flag", func(*testing.T) []string { return []string{"--db.driver="} }},
+		{"in the config file", func(t *testing.T) []string {
+			return []string{"--config=" + writeConfig(t, "db:\n  driver: \"\"\n")}
+		}},
+	} {
+		t.Run(tt.desc, func(t *testing.T) {
+			dsn := mysqlDriver.newDatabase(t)
+			args := append(tt.args(t), "--db.dsn="+dsn)
+			latest := strconv.Itoa(mysqlDriver.latestMigration(t))
+
+			r := run(t, nil, append([]string{"migrate"}, args...)...)
+
+			require.Equal(t, 0, r.code, r.stderr)
+			assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest+`,"applied":`)
+			assert.Equal(t, latest, mysqlDriver.query(t, dsn, "SELECT MAX(version_id) FROM goose_db_version"))
+			r = run(t, nil, append([]string{"migrate"}, args...)...)
+			require.Equal(t, 0, r.code, r.stderr)
+			assert.Contains(t, r.stdout, `"msg":"database migrated","version":`+latest+`,"applied":0`)
+
+			_, base := startHTTP(t, nil, args...)
+			var ada struct{ ID, Name string }
+			testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)
+			assert.Equal(t, "ada", mysqlDriver.query(t, dsn, "SELECT name FROM users WHERE id = "+ada.ID))
+		})
+	}
+}
+
 func TestMigrateFailsWithoutAReachableDatabase(t *testing.T) {
 	for _, tt := range []struct{ desc, driver, dsn, want string }{
 		{desc: "no DSN", driver: "mysql", want: "db.dsn: must not be empty"},
