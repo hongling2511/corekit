@@ -97,10 +97,11 @@ type Process struct {
 func Start(ctx context.Context, t testing.TB, binary string, env []string, args ...string) *Process {
 	t.Helper()
 	cmd := command(ctx, t, binary, env, args)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// stdout goes through a pipe of our own, not an *os.File: Wait then
+	// stops copying pipeWait after the program exits even when a process it
+	// started holds the other end, and closing the writer ends the reader.
+	stdout, stdoutW := io.Pipe()
+	cmd.Stdout = stdoutW
 	p := &Process{cmd: cmd, lines: make(chan Line, 100), waited: make(chan error, 1), stderr: &lockedBuffer{}}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
@@ -111,6 +112,12 @@ func Start(ctx context.Context, t testing.TB, binary string, env []string, args 
 		for range p.lines { // drain so the reader ends and Wait reaps the process
 		}
 	})
+	exited := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		_ = stdoutW.Close()
+		exited <- err
+	}()
 	go func() {
 		defer close(p.lines)
 		sc := bufio.NewScanner(stdout)
@@ -121,7 +128,7 @@ func Start(ctx context.Context, t testing.TB, binary string, env []string, args 
 			p.lines <- l
 		}
 		_, _ = io.Copy(io.Discard, stdout)
-		p.waited <- cmd.Wait() // Wait only after stdout is fully read
+		p.waited <- <-exited
 	}()
 	return p
 }

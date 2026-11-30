@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -32,9 +33,9 @@ type Response struct {
 
 // Do sends method url with body (none when empty, JSON otherwise) and the
 // header name/value pairs, and decodes the envelope. It fails t when the
-// request fails, ctx included, or the body is not an envelope: not a JSON
-// object, no integer code, or a field of the wrong type. data may be
-// missing or null; AssertOK and AssertFail check the fields in full.
+// request fails, ctx included, or the body is not an envelope (see
+// decodeEnvelope): a JSON object whose code is an integer, message and
+// trace_id strings, and data any value, null included.
 func Do(ctx context.Context, t testing.TB, method, url, body string, header ...string) Response {
 	t.Helper()
 	var rd io.Reader
@@ -99,8 +100,9 @@ func AssertFail(t testing.TB, r Response, status, code int, message string) bool
 }
 
 // decodeEnvelope decodes raw into env, rejecting what a zero field would
-// otherwise pass for: a body that is not an object (null included), a
-// missing or null code, a field of the wrong type.
+// otherwise pass for. The body must be a JSON object with all four fields:
+// code a JSON integer, message and trace_id JSON strings (not null), data
+// any JSON value, null included.
 func decodeEnvelope(raw []byte, env *Envelope) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -109,10 +111,37 @@ func decodeEnvelope(raw []byte, env *Envelope) error {
 	if fields == nil {
 		return errors.New("null, not an object")
 	}
-	if code, ok := fields["code"]; !ok || string(code) == "null" {
-		return errors.New("no code")
+	for _, f := range []struct {
+		name string
+		want func(json.RawMessage) bool
+		kind string
+	}{
+		{"code", isInteger, "an integer"},
+		{"message", isString, "a string"},
+		{"data", func(json.RawMessage) bool { return true }, "any value"},
+		{"trace_id", isString, "a string"},
+	} {
+		v, ok := fields[f.name]
+		if !ok {
+			return fmt.Errorf("no %s", f.name)
+		}
+		if !f.want(v) {
+			return fmt.Errorf("%s is %s, want %s", f.name, v, f.kind)
+		}
 	}
 	return json.Unmarshal(raw, env)
+}
+
+// isString reports whether v is a JSON string.
+func isString(v json.RawMessage) bool {
+	var s string
+	return len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil
+}
+
+// isInteger reports whether v is a JSON number that is an integer.
+func isInteger(v json.RawMessage) bool {
+	var n int64
+	return len(v) > 0 && v[0] != '"' && v[0] != 'n' && json.Unmarshal(v, &n) == nil
 }
 
 // checkFields checks that the body has every envelope field, its code being

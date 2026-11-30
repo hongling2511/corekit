@@ -112,14 +112,22 @@ func TestDoRejectsWhatIsNotAnEnvelope(t *testing.T) {
 		{desc: "success, null data", body: `{"code":0,"message":"OK","data":null,"trace_id":"trace"}`, ok: true},
 		{desc: "list", body: `{"code":0,"message":"OK","data":{"items":[],"total":0},"trace_id":"trace"}`, ok: true},
 		{desc: "failure", body: `{"code":110001,"message":"user not found","data":null,"trace_id":"trace"}`, ok: true},
+		{desc: "success, data an empty string", body: `{"code":0,"message":"OK","data":"","trace_id":"trace"}`, ok: true},
 		{desc: "top-level null", body: `null`},
 		{desc: "not an object", body: `[0]`},
-		{desc: "string code", body: `{"code":"0","message":"OK","data":{"items":[],"total":0},"trace_id":"trace"}`},
-		{desc: "fractional code", body: `{"code":0.5,"message":"OK","data":null,"trace_id":"trace"}`},
 		{desc: "no code", body: `{"message":"OK","data":null,"trace_id":"trace"}`},
 		{desc: "null code", body: `{"code":null,"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "string code", body: `{"code":"0","message":"OK","data":{"items":[],"total":0},"trace_id":"trace"}`},
+		{desc: "fractional code", body: `{"code":0.5,"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "boolean code", body: `{"code":false,"message":"OK","data":null,"trace_id":"trace"}`},
+		{desc: "no message", body: `{"code":0,"data":null,"trace_id":"trace"}`},
+		{desc: "null message", body: `{"code":0,"message":null,"data":null,"trace_id":"trace"}`},
 		{desc: "number message", body: `{"code":0,"message":1,"data":null,"trace_id":"trace"}`},
+		{desc: "no data", body: `{"code":0,"message":"OK","trace_id":"trace"}`},
+		{desc: "no trace_id", body: `{"code":0,"message":"OK","data":null}`},
+		{desc: "null trace_id", body: `{"code":0,"message":"OK","data":null,"trace_id":null}`},
 		{desc: "number trace_id", body: `{"code":0,"message":"OK","data":null,"trace_id":1}`},
+		{desc: "object trace_id", body: `{"code":0,"message":"OK","data":null,"trace_id":{}}`},
 	} {
 		t.Run(tt.desc, func(t *testing.T) {
 			url := envelopeServer(t, tt.body).URL
@@ -147,6 +155,17 @@ func TestRunDoesNotWaitPastTheDeadlineForADescendantHoldingItsOutput(t *testing.
 
 	assert.Less(t, time.Since(began), 2*time.Second)
 	assert.NotEqual(t, 0, r.Code)
+}
+
+func TestStartedProgramExitsPromptlyWhileADescendantHoldsItsOutput(t *testing.T) {
+	// The shell exits at once; the sleep it started keeps its stdout open.
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "sleep 3 & exit 0")
+	began := time.Now()
+
+	code := p.Exit(t.Context(), t)
+
+	assert.Equal(t, 0, code)
+	assert.Less(t, time.Since(began), 2*time.Second)
 }
 
 func TestAssertOKRequiresEveryEnvelopeField(t *testing.T) {
