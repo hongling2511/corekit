@@ -13,8 +13,11 @@ const (
 	// userCacheTTL is how long a cached user is kept.
 	userCacheTTL = 5 * time.Minute
 	// userGenTTL is how long a user's generation is kept after its last
-	// change. It must outlast any read in flight, which request timeouts
-	// bound far below it.
+	// change. The guard below holds only while Redis keeps the generation
+	// from a read's start to its fill: a read in flight longer than this
+	// (nothing bounds one unless the timeout middleware is on), an eviction
+	// or a restart without the data loses it, and a late fill can then
+	// write the old user back for a full userCacheTTL.
 	userGenTTL = time.Hour
 )
 
@@ -61,6 +64,9 @@ func userCacheKey(id string) string { return "sample:user:" + id }
 func userGenKey(id string) string { return "sample:user:" + id + ":gen" }
 
 func (s *cachedUserStore) Get(ctx context.Context, id string) (User, error) {
+	if _, ok := parseID(id); !ok {
+		return s.userStore.Get(ctx, id) // names no user; nor any cache key
+	}
 	keys := []string{userCacheKey(id), userGenKey(id)}
 	vals, err := s.cache.MGet(ctx, keys...).Result()
 	if err != nil {
@@ -69,7 +75,8 @@ func (s *cachedUserStore) Get(ctx context.Context, id string) (User, error) {
 	}
 	if b, ok := vals[0].(string); ok {
 		var u User
-		if err := json.Unmarshal([]byte(b), &u); err == nil {
+		err := json.Unmarshal([]byte(b), &u)
+		if err == nil {
 			return u, nil
 		}
 		slog.WarnContext(ctx, "user cache entry unreadable", "error", err.Error())

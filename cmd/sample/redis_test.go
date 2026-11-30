@@ -470,3 +470,39 @@ func TestALateCacheFillDoesNotReviveAChangedUser(t *testing.T) {
 		})
 	}
 }
+
+func TestNonCanonicalUserIDsNameNoUserWithOrWithoutRedis(t *testing.T) {
+	// "1:gen" is no user ID, though the cache keeps a key by that name
+	// once user 1 has changed.
+	srv := testkit.StartRedis(t.Context(), t)
+	for name, args := range map[string][]string{"without Redis": nil, "with Redis": {"--redis.addr=" + srv.Addr()}} {
+		t.Run(name, func(t *testing.T) {
+			_, base := startHTTP(t, nil, args...)
+			var ada user
+			testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name":"ada"}`), &ada)
+			testkit.AssertOK(t, request(t, http.MethodPut, base+"/users/"+ada.ID, `{"name":"ada lovelace"}`), nil)
+
+			for _, id := range []string{ada.ID + ":gen", "0" + ada.ID} {
+				testkit.AssertFail(t, getUser(t, base, id), http.StatusNotFound, 110001, "user not found")
+			}
+		})
+	}
+}
+
+func TestAnUnreadableCacheEntryIsReadFromTheDatabase(t *testing.T) {
+	srv := testkit.StartRedis(t.Context(), t)
+	rdb := redisClient(t, srv)
+	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
+	var ada, got user
+	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name":"ada"}`), &ada)
+	require.NoError(t, rdb.Set(t.Context(), "sample:user:"+ada.ID, "not json", 0).Err())
+
+	r := getUser(t, base, ada.ID)
+
+	testkit.AssertOK(t, r, &got)
+	assert.Equal(t, "ada", got.Name)
+	l := s.waitFor(t, "user cache entry unreadable", "")
+	assert.Contains(t, l.raw, `"level":"WARN"`)
+	assert.Contains(t, l.raw, "invalid character", "the decoding error")
+	assert.Contains(t, l.raw, `"trace_id":"`+r.Body.TraceID+`"`)
+}
