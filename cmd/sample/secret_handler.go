@@ -44,7 +44,7 @@ type createSecretRequest struct {
 
 func (h *secretHandler) create(c *gin.Context) {
 	var req createSecretRequest
-	if err := httpx.Bind(c, &req); err != nil {
+	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -62,7 +62,7 @@ type renameSecretRequest struct {
 
 func (h *secretHandler) rename(c *gin.Context) {
 	var req renameSecretRequest
-	if err := httpx.Bind(c, &req); err != nil {
+	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}

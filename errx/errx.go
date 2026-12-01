@@ -34,7 +34,8 @@ var (
 	ErrTooManyRequests  = register(100009, http.StatusTooManyRequests, "too many requests")
 	// ErrClientClosedRequest is a request whose client went away before it
 	// was answered; 499 is the de facto status for it (no standard one exists).
-	ErrClientClosedRequest = register(100010, 499, "client closed request")
+	ErrClientClosedRequest  = register(100010, 499, "client closed request")
+	ErrUnsupportedMediaType = register(100011, http.StatusUnsupportedMediaType, "unsupported media type")
 )
 
 // Code is a registered error code. It is itself an error, so a registered

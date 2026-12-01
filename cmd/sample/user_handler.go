@@ -43,7 +43,7 @@ type userRequest struct {
 
 func (h *userHandler) create(c *gin.Context) {
 	var req userRequest
-	if err := httpx.Bind(c, &req); err != nil {
+	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -57,7 +57,7 @@ func (h *userHandler) create(c *gin.Context) {
 
 func (h *userHandler) update(c *gin.Context) {
 	var req userRequest
-	if err := httpx.Bind(c, &req); err != nil {
+	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}

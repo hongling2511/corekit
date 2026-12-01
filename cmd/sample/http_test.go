@@ -446,6 +446,45 @@ func TestJSONBodyMustBeOneCompleteDocument(t *testing.T) {
 	assert.Equal(t, http.StatusOK, r.Status, "trailing whitespace is fine")
 }
 
+func TestJSONBodyWithAnotherContentTypeAnswersUnsupportedMediaType(t *testing.T) {
+	_, base := startHTTP(t, nil)
+
+	r := request(t, http.MethodPost, base+"/users", `{"name":"Ada"}`, "Content-Type", "application/x-www-form-urlencoded")
+
+	assert.Equal(t, http.StatusUnsupportedMediaType, r.Status)
+	assert.Equal(t, 100011, r.Body.Code)
+	assert.Equal(t, "unsupported media type", r.Body.Message)
+	assert.Equal(t, "null", string(r.Body.Data))
+	assert.NotEmpty(t, r.Body.TraceID)
+	list := request(t, http.MethodGet, base+"/users", "")
+	assert.JSONEq(t, `{"items": [], "total": 0}`, string(list.Body.Data), "nothing was created")
+}
+
+func TestJSONContentTypeWithACharsetOrInAnyCaseIsAccepted(t *testing.T) {
+	_, base := startHTTP(t, nil)
+
+	for _, ct := range []string{"application/json; charset=utf-8", "Application/JSON"} {
+		t.Run(ct, func(t *testing.T) {
+			r := request(t, http.MethodPost, base+"/users", `{"name":"Ada"}`, "Content-Type", ct)
+
+			assert.Equal(t, http.StatusOK, r.Status, r.Raw)
+		})
+	}
+}
+
+func TestJSONRouteWithoutABodyIsABindFailure(t *testing.T) {
+	_, base := startHTTP(t, nil)
+
+	for name, header := range map[string][]string{"no content type": nil, "form content type": {"Content-Type", "application/x-www-form-urlencoded"}} {
+		t.Run(name, func(t *testing.T) {
+			r := request(t, http.MethodPost, base+"/users", "", header...)
+
+			assert.Equal(t, http.StatusBadRequest, r.Status, r.Raw)
+			assert.Equal(t, 100002, r.Body.Code)
+		})
+	}
+}
+
 func TestFailureAfterTheResponseIsWrittenOnlyLogs(t *testing.T) {
 	s, base := startHTTP(t, demoRoutes)
 
