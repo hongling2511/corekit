@@ -247,7 +247,8 @@ func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
 				assert.Equal(t, ada.ID, userIDOf(t, l), l.raw)
 				msgs = append(msgs, l.Msg)
 			}
-			assert.Contains(t, msgs, "sql", "the service's store call")
+			queries := map[string]int{"bearer": 1, "basic": 2} // basic also looks up the password hash
+			assert.Equal(t, queries[scheme], count(msgs, "sql"), "every query is logged, with the user: %v", msgs)
 			assert.Contains(t, msgs, "http request", "the access log")
 		})
 	}
@@ -277,7 +278,8 @@ func userIDOf(t *testing.T, l logLine) string {
 func TestRequestCredentialsNeverReachTheLog(t *testing.T) {
 	s, _, base := startAuth(t)
 	const marker = "SeCrEtMaRkEr0123456789" // a token sent without its scheme, or a scheme that is one
-	for _, value := range []string{marker, marker + " rest", "Bearer"} {
+	basic := basicAuth(marker, marker)[1]   // a failed Basic login: neither the user nor the password is logged
+	for _, value := range []string{marker, marker + " rest", "Bearer", basic} {
 		r := request(t, http.MethodGet, base+"/me", "", "Authorization", value)
 		assertUnauthenticated(t, r)
 		requestLogs(t, s, r.Body.TraceID)
@@ -356,4 +358,15 @@ func tamper(tok string) string {
 		c = 'B'
 	}
 	return tok[:i] + string(c) + tok[i+1:]
+}
+
+// count returns how many of ss are s.
+func count(ss []string, s string) int {
+	n := 0
+	for _, x := range ss {
+		if x == s {
+			n++
+		}
+	}
+	return n
 }

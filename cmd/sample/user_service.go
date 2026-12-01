@@ -129,7 +129,8 @@ func (s *userService) CheckPassword(ctx context.Context, id, password string) (a
 		hash = dummyPasswordHash
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil || !known {
-		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(err, "check password of user "+id)
+		// A fixed summary: the ID is the caller's claim, not who they are.
+		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(nil, "password check failed")
 	}
 	return auth.Identity{UserID: id}, nil
 }
