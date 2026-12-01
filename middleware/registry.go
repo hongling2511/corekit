@@ -76,7 +76,10 @@ type Registry struct {
 
 // NewRegistry returns a registry for opts holding the built-in optional
 // middlewares, and makes opts.Validate check the enabled names against it.
-// Register adds the program's own.
+// Register adds the program's own. Make it on the block the options object
+// holds, before the configuration loads, and do not copy that block
+// afterwards: the registry reads the Enabled list of the block it was made
+// for, and only the latest registry made for a block is checked.
 func NewRegistry(opts *Options) *Registry {
 	r := &Registry{opts: opts, factories: map[string]Factory{}}
 	opts.registry = r

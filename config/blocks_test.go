@@ -85,3 +85,41 @@ func TestAddFlagsDeclaresTheFlagsOfEveryBlock(t *testing.T) {
 	assert.Equal(t, []int{1, 2, 3}, []int{opts.Plain.Port, opts.Ptr.Port, opts.Group.Deep.Port})
 	assert.Equal(t, "n", opts.Name)
 }
+
+// forwardingOptions forwards to its block the old way, declaring its flag a
+// second time.
+type forwardingOptions struct {
+	Server portBlock `mapstructure:"server"`
+}
+
+func (o *forwardingOptions) AddFlags(fs *pflag.FlagSet) { o.Server.AddFlags(fs) }
+func (o *forwardingOptions) Complete() error            { return nil }
+func (o *forwardingOptions) Validate() error            { return nil }
+
+func TestAddFlagsRejectsAFlagDeclaredTwiceNamingIt(t *testing.T) {
+	opts := &forwardingOptions{Server: portBlock{key: "server"}}
+
+	assert.PanicsWithValue(t, `config: flag "server.port" is declared twice; the pipeline declares the flags of every options block, so do not forward AddFlags to blocks`, func() {
+		config.AddFlags(opts, pflag.NewFlagSet("test", pflag.ContinueOnError))
+	})
+}
+
+// sharedOptions reaches one block through two fields.
+type sharedOptions struct {
+	A *portBlock `mapstructure:"a"`
+	B *portBlock `mapstructure:"b"`
+}
+
+func (o *sharedOptions) AddFlags(*pflag.FlagSet) {}
+func (o *sharedOptions) Complete() error         { return nil }
+func (o *sharedOptions) Validate() error         { return nil }
+
+func TestABlockSharedByTwoFieldsIsDrivenOnce(t *testing.T) {
+	block := &portBlock{key: "shared"}
+	opts := &sharedOptions{A: block, B: block}
+	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+
+	config.AddFlags(opts, fs)
+
+	assert.NotNil(t, fs.Lookup("shared.port"))
+}
