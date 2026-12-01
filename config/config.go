@@ -19,9 +19,11 @@ import (
 	"github.com/spf13/viper"
 )
 
-// Options is an options object: it declares its flags, completes itself
-// (defaults and derived fields) and validates itself. Complete always runs
-// before Validate.
+// Options is an options object or an options block: it declares its flags,
+// completes itself (defaults and derived fields) and validates itself.
+// Complete always runs before Validate. An options object composes blocks as
+// fields (see AddFlags); AddFlags and Load drive the blocks, so the object's
+// own methods handle only its fields outside them.
 type Options interface {
 	AddFlags(fs *pflag.FlagSet)
 	Complete() error
@@ -35,9 +37,10 @@ type Source struct {
 	Flags     *pflag.FlagSet // parsed flags declared by Options.AddFlags; may be nil
 }
 
-// Load merges the sources into opts (a pointer to a struct), then calls
-// opts.Complete and opts.Validate. It returns ctx's error, without loading,
-// if ctx is already done.
+// Load merges the sources into opts (a pointer to a struct), then completes
+// every block of opts (see AddFlags) and opts itself, and then validates
+// them, in the same order; every error of a step is reported. It returns
+// ctx's error, without loading, if ctx is already done.
 func Load(ctx context.Context, opts Options, src Source) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -68,10 +71,10 @@ func Load(ctx context.Context, opts Options, src Source) error {
 	if err := v.Unmarshal(opts); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
-	if err := opts.Complete(); err != nil {
+	if err := complete(opts); err != nil {
 		return fmt.Errorf("complete config: %w", err)
 	}
-	if err := opts.Validate(); err != nil {
+	if err := validate(opts); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	return nil

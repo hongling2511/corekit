@@ -117,13 +117,13 @@ type matrixOptions[C any] struct {
 	value   C
 }
 
-func (o *matrixOptions[C]) AddFlags(fs *pflag.FlagSet) { o.Log.AddFlags(fs) }
-func (o *matrixOptions[C]) Validate() error            { return o.Log.Validate() }
-func (o *matrixOptions[C]) Logging() *log.Options      { return &o.Log }
+func (o *matrixOptions[C]) AddFlags(*pflag.FlagSet) {}
+func (o *matrixOptions[C]) Validate() error         { return nil }
+func (o *matrixOptions[C]) Logging() *log.Options   { return &o.Log }
 func (o *matrixOptions[C]) Complete() error {
 	o.Sibling = "PLAIN-SIBLING"
 	o.Case = o.value
-	return o.Log.Complete()
+	return nil
 }
 
 type matrixRow struct {

@@ -72,7 +72,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 func (a *App) rootCommand() *cobra.Command {
 	var configFile string
 	optionFlags := pflag.NewFlagSet(a.name, pflag.ContinueOnError)
-	a.opts.AddFlags(optionFlags)
+	config.AddFlags(a.opts, optionFlags)
 
 	root := &cobra.Command{
 		Use:           a.name,

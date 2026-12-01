@@ -18,6 +18,8 @@ type Options struct {
 	CORS      CORSOptions      `mapstructure:"cors"`
 	Timeout   TimeoutOptions   `mapstructure:"timeout"`
 	RateLimit RateLimitOptions `mapstructure:"ratelimit"`
+
+	registry *Registry // the registry made for the block, which knows the names
 }
 
 // NewOptions returns the default options: no optional middleware enabled.
@@ -36,9 +38,9 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 // Complete does nothing; the block has no derived fields.
 func (o *Options) Complete() error { return nil }
 
-// Validate reports every invalid value, naming its key. Whether a name is
-// registered is checked by Registry.Validate, which the program's options
-// object calls from its own Validate.
+// Validate reports every invalid value, naming its key, and, once a
+// registry is made for the block, every enabled name it does not hold (see
+// Registry.Validate).
 func (o *Options) Validate() error {
 	var errs []error
 	seen := map[string]bool{}
@@ -54,6 +56,9 @@ func (o *Options) Validate() error {
 	errs = append(errs, o.CORS.validate()...)
 	errs = append(errs, o.Timeout.validate()...)
 	errs = append(errs, o.RateLimit.validate()...)
+	if o.registry != nil {
+		errs = append(errs, o.registry.Validate())
+	}
 	return errors.Join(errs...)
 }
 
@@ -70,9 +75,11 @@ type Registry struct {
 }
 
 // NewRegistry returns a registry for opts holding the built-in optional
-// middlewares. Register adds the program's own.
+// middlewares, and makes opts.Validate check the enabled names against it.
+// Register adds the program's own.
 func NewRegistry(opts *Options) *Registry {
 	r := &Registry{opts: opts, factories: map[string]Factory{}}
+	opts.registry = r
 	r.Register("cors", func(FailFunc) gin.HandlerFunc { return CORS(opts.CORS) })
 	r.Register("timeout", func(fail FailFunc) gin.HandlerFunc { return Timeout(opts.Timeout, fail) })
 	r.Register("ratelimit", func(fail FailFunc) gin.HandlerFunc { return RateLimit(opts.RateLimit, fail) })
@@ -95,8 +102,9 @@ func (r *Registry) Register(name string, f Factory) {
 }
 
 // Validate reports every name the options enable that is not registered.
-// Call it from the options object's Validate, once the registry holds all
-// of the program's middlewares, so start-up validation rejects the name.
+// The options block's Validate calls it, so start-up validation rejects the
+// name once the registry, made before the configuration loads, holds all of
+// the program's middlewares.
 func (r *Registry) Validate() error {
 	var errs []error
 	for _, name := range r.opts.Enabled {

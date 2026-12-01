@@ -34,10 +34,10 @@ type secretiveOptions struct {
 	Primary   *upstream   `mapstructure:"primary"`
 }
 
-func (o *secretiveOptions) AddFlags(fs *pflag.FlagSet) { o.Log.AddFlags(fs) }
-func (o *secretiveOptions) Complete() error            { return o.Log.Complete() }
-func (o *secretiveOptions) Validate() error            { return o.Log.Validate() }
-func (o *secretiveOptions) Logging() *log.Options      { return &o.Log }
+func (o *secretiveOptions) AddFlags(*pflag.FlagSet) {}
+func (o *secretiveOptions) Complete() error         { return nil }
+func (o *secretiveOptions) Validate() error         { return nil }
+func (o *secretiveOptions) Logging() *log.Options   { return &o.Log }
 
 // capture runs f with os.Stdout and os.Stderr redirected and returns both.
 func capture(t *testing.T, f func()) (stdout, stderr string) {
@@ -93,10 +93,10 @@ type plainOptions struct {
 	Log log.Options `mapstructure:"log"`
 }
 
-func (o *plainOptions) AddFlags(fs *pflag.FlagSet) { o.Log.AddFlags(fs) }
-func (o *plainOptions) Complete() error            { return o.Log.Complete() }
-func (o *plainOptions) Validate() error            { return o.Log.Validate() }
-func (o *plainOptions) Logging() *log.Options      { return &o.Log }
+func (o *plainOptions) AddFlags(*pflag.FlagSet) {}
+func (o *plainOptions) Complete() error         { return nil }
+func (o *plainOptions) Validate() error         { return nil }
+func (o *plainOptions) Logging() *log.Options   { return &o.Log }
 
 func TestDeclaredSubcommandLogsToConfiguredOutput(t *testing.T) {
 	ran := false
@@ -128,6 +128,47 @@ func TestDeclaredSubcommandLogsToConfiguredOutput(t *testing.T) {
 			assert.Contains(t, outputs[tt.wantOut], `"msg":"starting"`)
 			assert.Contains(t, outputs[tt.wantOut], `"msg":"hello","trace_id":"t-1"`)
 			assert.Empty(t, outputs[tt.wantEmpty])
+		})
+	}
+}
+
+// blockOptions composes the log and shutdown blocks and forwards nothing to
+// them: the pipeline declares, completes and validates them.
+type blockOptions struct {
+	Log      log.Options         `mapstructure:"log"`
+	Shutdown app.ShutdownOptions `mapstructure:"shutdown"`
+}
+
+func (o *blockOptions) AddFlags(*pflag.FlagSet) {}
+func (o *blockOptions) Complete() error         { return nil }
+func (o *blockOptions) Validate() error         { return nil }
+
+func TestPipelineDrivesBlocksTheOptionsObjectDoesNotForward(t *testing.T) {
+	tests := []struct {
+		args    []string
+		wantErr string
+	}{
+		{args: []string{"config", "print", "--log.level=WARN", "--shutdown.timeout=5s"}},
+		{args: []string{"config", "print", "--log.level=loud"}, wantErr: `invalid config: log.level: invalid value "loud"`},
+		{args: []string{"config", "print", "--shutdown.timeout=0s"}, wantErr: "invalid config: shutdown.timeout"},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			opts := &blockOptions{Log: *log.NewOptions(), Shutdown: *app.NewShutdownOptions()}
+			var code int
+
+			stdout, stderr := capture(t, func() {
+				code = app.New("test", opts).Run(context.Background(), tt.args)
+			})
+
+			if tt.wantErr != "" {
+				assert.Equal(t, 1, code)
+				assert.Contains(t, stderr, tt.wantErr)
+				return
+			}
+			require.Equal(t, 0, code, stderr)
+			assert.Contains(t, stdout, `"log.level": "warn"`, "the log block was completed")
+			assert.Contains(t, stdout, `"shutdown.timeout": 5000000000`)
 		})
 	}
 }
