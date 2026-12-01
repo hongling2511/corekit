@@ -113,7 +113,6 @@ func serveCommand(opts *Options) app.Command {
 			var rdb *redis.Client
 			if opts.Redis.Addr != "" {
 				rdb = redisx.New(&opts.Redis, tracer)
-				defer func() { _ = rdb.Close() }()
 				store = newCachedUserStore(store, rdb)
 			}
 			secretStore := newSecretDBStore(tx)
@@ -159,7 +158,12 @@ func serveCommand(opts *Options) app.Command {
 			// the others keep serving through the drain window.
 			components = append(components, server, second, admin.Drain(opts.Shutdown.DrainWindow))
 			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, components...); err != nil {
-				return err // the connections go with the process
+				// The connections go with the process: a worker given up at
+				// the timeout may still be using the Redis client.
+				return err
+			}
+			if rdb != nil {
+				_ = rdb.Close() // every component borrowing it has stopped
 			}
 			// After a clean stop no statement is in flight: Close returns at once.
 			return db.Close(context.WithoutCancel(ctx), database)

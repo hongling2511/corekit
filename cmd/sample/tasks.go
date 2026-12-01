@@ -112,11 +112,15 @@ func workerCommand(opts *Options) app.Command {
 			}
 			// The worker and the readiness check share the process's one client.
 			rdb := redisx.New(&opts.Redis, tracer)
-			defer func() { _ = rdb.Close() }()
 			metrics := obs.NewMetrics()
 			admin := obs.NewAdmin(&opts.Admin, metrics)
 			admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, rdb) })
-			return app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, newWorker(opts, rdb, tracer, metrics, demo))
+			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, newWorker(opts, rdb, tracer, metrics, demo)); err != nil {
+				// The connections go with the process: a worker given up at
+				// the timeout may still be using the client.
+				return err
+			}
+			return rdb.Close()
 		},
 	}
 }

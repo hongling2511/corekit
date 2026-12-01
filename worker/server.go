@@ -66,7 +66,11 @@ type Server struct {
 // NewServer returns a worker configured by opts that takes tasks through
 // rdb, the program's Redis client from redisx.New, which it borrows and does
 // not close; it traces each run with tracer and records it into metrics.
-// Polling the queue carries no trace, so redisx does not trace it.
+// Polling the queue carries no span, so redisx does not trace it.
+//
+// Close rdb only once Stop has returned: a Stop given up at its deadline
+// may still be using it, and closing it under the worker crashes the
+// process. A program that exits on a failed stop can leave it to the exit.
 func NewServer(opts *Options, rdb *redisx.Client, tracer *obs.Tracer, metrics *obs.Metrics) *Server {
 	s := &Server{opts: *opts, tracer: tracer, metrics: metrics, handlers: map[string]Handler{}}
 	s.srv = asynq.NewServerFromRedisClient(rdb, asynq.Config{
@@ -201,8 +205,9 @@ func (s *Server) run(ctx context.Context, task *asynq.Task) (err error) {
 		}
 		d := time.Since(began)
 		if err != nil && s.closing.Load() && errors.Is(ctx.Err(), context.Canceled) {
-			// Stop gave up on the run and put the task back: not a failure.
-			slog.WarnContext(ctx, "task put back in the queue", append(attrs, "duration", d)...)
+			// Stop gave up on the run and cancelled it: not a failure of the
+			// task, which goes back to the queue, now or once its lease expires.
+			slog.WarnContext(ctx, "task cancelled at shutdown", append(attrs, "duration", d)...)
 			return
 		}
 		s.metrics.RecordTask(ctx, task.Type(), err != nil, d)

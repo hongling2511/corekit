@@ -337,24 +337,42 @@ func TestStoppingTheWorkerFinishesTheTasksInFlight(t *testing.T) {
 }
 
 func TestAWorkerStillRunningATaskAtTheShutdownTimeoutExitsUncleanlyInTime(t *testing.T) {
-	// The run is given up at the timeout itself; its task is put back in
-	// the queue, or taken back by the queue once its lease expires, which is
-	// too slow to wait for here.
+	// Repeated: the stop races the process exit, which must neither panic
+	// nor lose the task. The run is given up at the timeout itself; its task
+	// is put back in the queue, or taken back once its lease expires, and
+	// another worker runs it.
 	srv := testkit.StartRedis(t.Context(), t)
+	rdb := redisClient(t, srv)
 	_, base := startHTTP(t, demoRoutes, "--redis.addr="+srv.Addr())
-	w := startWorker(t, srv, demoRoutes, "--shutdown.timeout=2s")
-	queueDemo(t, base, `{"id":"too-long","sleep":"10s"}`)
-	waitForDemo(t, w, "demo task started", "too-long")
+	var ids []string
+	for i := range 5 {
+		w := startWorker(t, srv, demoRoutes, "--shutdown.timeout=2s")
+		demo := "too-long" + strconv.Itoa(i)
+		ids = append(ids, queueDemo(t, base, `{"id":"`+demo+`","sleep":"3s"}`))
+		waitForDemo(t, w, "demo task started", demo)
 
-	began := time.Now()
-	require.NoError(t, w.Signal(t.Context(), syscall.SIGTERM))
-	code, _ := w.exit(t)
+		began := time.Now()
+		require.NoError(t, w.Signal(t.Context(), syscall.SIGTERM))
+		code, _ := w.exit(t)
 
-	assert.NotEqual(t, 0, code)
-	assert.Contains(t, w.Stderr(), "stop timed out after 2s")
-	assert.GreaterOrEqual(t, time.Since(began), 2*time.Second, "the run had the whole timeout")
-	assert.Less(t, time.Since(began), 5*time.Second)
-	assert.Empty(t, deadTasks(t, base), "not a failure of the task")
+		assert.Equal(t, 1, code, w.Stderr())
+		assert.Contains(t, w.Stderr(), "stop timed out after 2s")
+		assert.NotContains(t, w.Stderr(), "panic")
+		assert.GreaterOrEqual(t, time.Since(began), 2*time.Second, "the run had the whole timeout")
+		assert.Less(t, time.Since(began), 5*time.Second)
+	}
+
+	// Another worker runs every task to the end: the queue then forgets it.
+	startWorker(t, srv, demoRoutes)
+	require.Eventually(t, func() bool {
+		for _, id := range ids {
+			if n, err := rdb.Exists(t.Context(), "asynq:{default}:t:"+id).Result(); err != nil || n != 0 {
+				return false
+			}
+		}
+		return true
+	}, 2*time.Minute, time.Second, "every task ran to the end")
+	assert.Empty(t, deadTasks(t, base), "none failed for good")
 }
 
 func TestTheWorkerNeedsRedis(t *testing.T) {
