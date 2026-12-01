@@ -33,8 +33,9 @@ type Binaries struct {
 // go test caches a result by the files the test reads, and the program is
 // built in a subprocess, so Build also reads the source files and
 // directories of pkg and of the packages it imports from the main module,
-// and go.mod and go.sum: a change to them, or a file added to one of those
-// packages, runs the test again. go test records those reads only once
+// and go.mod and go.sum: a change to them, or a file or directory added to
+// one of those packages or under a directory it embeds, runs the test
+// again. go test records those reads only once
 // the tests have started, so call Build from a test, not from TestMain.
 func (b *Binaries) Build(ctx context.Context, t testing.TB, pkg string) string {
 	t.Helper()
@@ -103,15 +104,19 @@ func raceEnabled() bool {
 }
 
 // sourcesTemplate lists, for each package of the main module that pkg is
-// or imports, the files it is built from, then the module's go.mod.
+// or imports, its directory and each file it is built from relative to it,
+// separated by a tab, then the module's go.mod.
 const sourcesTemplate = `{{if and .Module .Module.Main}}` +
-	`{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}` +
-	`{{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}` +
-	`{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}` +
+	`{{range .GoFiles}}{{$.Dir}}{{"\t"}}{{.}}{{"\n"}}{{end}}` +
+	`{{range .CgoFiles}}{{$.Dir}}{{"\t"}}{{.}}{{"\n"}}{{end}}` +
+	`{{range .EmbedFiles}}{{$.Dir}}{{"\t"}}{{.}}{{"\n"}}{{end}}` +
 	`{{.Module.GoMod}}{{"\n"}}{{end}}`
 
-// readSources reads the files pkg is built from in the main module, the
-// directories that hold them, and go.sum next to each go.mod.
+// readSources reads the files pkg is built from in the main module, every
+// directory from a package's own down to each of its files, and go.mod and
+// go.sum. go test keys a directory read by its entries, so a file or
+// directory added there, such as one under a directory a //go:embed
+// pattern names, runs the test again.
 func readSources(ctx context.Context, pkg string, flags []string) error {
 	list := exec.CommandContext(ctx, "go", append(append([]string{"list", "-deps"}, flags...), "-f", sourcesTemplate, pkg)...)
 	var stderr bytes.Buffer
@@ -121,24 +126,35 @@ func readSources(ctx context.Context, pkg string, flags []string) error {
 		return fmt.Errorf("go list: %w\n%s", err, &stderr)
 	}
 	read := map[string]bool{}
-	for _, file := range strings.Split(string(out), "\n") {
-		if file == "" || read[file] {
+	readDir := func(dir string) error {
+		if read[dir] {
+			return nil
+		}
+		read[dir] = true
+		_, err := os.ReadDir(dir)
+		return err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		dir, file, ok := strings.Cut(line, "\t")
+		if !ok { // go.mod, or the empty last line
+			if line != "" && !read[line] {
+				read[line] = true
+				if _, err := os.ReadFile(line); err != nil {
+					return err
+				}
+				_, _ = os.ReadFile(filepath.Join(filepath.Dir(line), "go.sum")) // a module may have none
+			}
 			continue
 		}
-		read[file] = true
-		if _, err := os.ReadFile(file); err != nil {
+		if _, err := os.ReadFile(filepath.Join(dir, file)); err != nil {
 			return err
 		}
-		if filepath.Base(file) == "go.mod" {
-			_, _ = os.ReadFile(filepath.Join(filepath.Dir(file), "go.sum")) // a module may have none
-			continue
-		}
-		// go test keys a directory read by its entries: a file added to a
-		// package runs the test again.
-		if dir := filepath.Dir(file); !read[dir] {
-			read[dir] = true
-			if _, err := os.ReadDir(dir); err != nil {
+		for sub := filepath.Dir(file); ; sub = filepath.Dir(sub) {
+			if err := readDir(filepath.Join(dir, sub)); err != nil {
 				return err
+			}
+			if sub == "." {
+				break
 			}
 		}
 	}

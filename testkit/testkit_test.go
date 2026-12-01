@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -299,6 +301,47 @@ func TestACancelledWaitForLeavesALineReadForTheNextWait(t *testing.T) {
 }
 
 func TestAFileAddedToTheProgramRunsTheTestAgain(t *testing.T) {
+	main := "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n"
+
+	stale, fresh := changeProgram(t, map[string]string{"main.go": main}, "ok\n",
+		"extra.go", "package main\n\nimport \"fmt\"\n\nfunc init() { fmt.Println(\"added\") }\n")
+
+	assert.Equal(t, fresh, stale)
+	assert.Contains(t, fresh, `stdout "added\nok\n"`)
+}
+
+func TestADirectoryAddedToAnEmbeddedTreeRunsTheTestAgain(t *testing.T) {
+	main := `package main
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+)
+
+//go:embed assets
+var assets embed.FS
+
+func main() {
+	pages, _ := fs.Glob(assets, "assets/locales/*/page")
+	fmt.Println(len(pages))
+}
+`
+
+	stale, fresh := changeProgram(t, map[string]string{"main.go": main, "assets/locales/en/page": "en"}, "1\n",
+		"assets/locales/fr/page", "fr")
+
+	assert.Equal(t, fresh, stale)
+	assert.Contains(t, fresh, `stdout "2\n"`)
+}
+
+// changeProgram writes a module whose test builds ./program (files) with
+// Binaries and checks it prints want, runs go test until the result is
+// cached, adds the file name to the program and returns what go test then
+// reports, and what it reports with the cache off ("(cached)" and timings
+// left out).
+func changeProgram(t *testing.T, program map[string]string, want, name, body string) (stale, fresh string) {
+	t.Helper()
 	root, err := filepath.Abs("..")
 	require.NoError(t, err)
 	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
@@ -309,11 +352,10 @@ func TestAFileAddedToTheProgramRunsTheTestAgain(t *testing.T) {
 	// complete as written: go neither rewrites it nor downloads anything.
 	_, requires, ok := strings.Cut(string(mod), "\n")
 	require.True(t, ok)
-	// A module whose test builds ./program with Binaries and checks its output.
 	dir := t.TempDir()
 	files := map[string]string{
 		"go.mod": "module probe\n" + requires + "\nrequire github.com/hongling2511/corekit v0.0.0\n\n" +
-			"replace github.com/hongling2511/corekit => " + root + "\n",
+			"replace github.com/hongling2511/corekit => " + strconv.Quote(root) + "\n",
 		"go.sum": string(sum),
 		"probe_test.go": `package probe
 
@@ -327,43 +369,49 @@ import (
 func TestProgram(t *testing.T) {
 	var b testkit.Binaries
 	defer func() { _ = b.Close(context.Background()) }()
-	if r := testkit.Run(t.Context(), t, b.Build(t.Context(), t, "./program"), nil); r.Stdout != "ok\n" {
+	if r := testkit.Run(t.Context(), t, b.Build(t.Context(), t, "./program"), nil); r.Stdout != ` + strconv.Quote(want) + ` {
 		t.Fatalf("stdout %q", r.Stdout)
 	}
 }
 `,
-		"program/main.go": "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n",
 	}
-	for name, body := range files {
+	for name, body := range program {
+		files[filepath.Join("program", name)] = body
+	}
+	write := func(name, body string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
+	}
+	for name, body := range files {
+		write(name, body)
 	}
 	// go test does not cache a result that read a file changed in the last
 	// few seconds, so the files are made to look older.
 	old := time.Now().Add(-time.Hour) // one time: go test keys a file by its time
-	age := func() {
+	goTest := func(args ...string) string {
 		require.NoError(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			return os.Chtimes(path, old, old)
 		}))
-	}
-	goTest := func() string {
-		age()
-		cmd := exec.CommandContext(t.Context(), "go", "test", ".")
+		cmd := exec.CommandContext(t.Context(), "go", append([]string{"test"}, append(args, ".")...)...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}
-	first, second := goTest(), goTest()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "program", "extra.go"),
-		[]byte("package main\n\nimport \"fmt\"\n\nfunc init() { fmt.Println(\"added\") }\n"), 0o644))
-	third := goTest()
 
+	first, second := goTest(), goTest()
 	require.Contains(t, first, "ok ", first)
 	require.Contains(t, second, "(cached)", "the go test cache works for this module")
-	assert.NotContains(t, third, "(cached)", "the new file runs the test again")
-	assert.Contains(t, third, `stdout "added\nok\n"`, third)
+	write(filepath.Join("program", name), body)
+	stale = goTest()
+	assert.NotContains(t, stale, "(cached)", "the change runs the test again")
+	return outcome(stale), outcome(goTest("-count=1"))
+}
+
+// outcome returns go test output without timings or "(cached)".
+func outcome(out string) string {
+	return regexp.MustCompile(`\t\(cached\)|\t[0-9.]+s| \([0-9.]+s\)`).ReplaceAllString(out, "")
 }
