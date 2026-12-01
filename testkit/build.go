@@ -33,7 +33,8 @@ type Binaries struct {
 // go test caches a result by the files the test reads, and the program is
 // built in a subprocess, so Build also reads the source files of pkg and of
 // the packages it imports from the main module, and go.mod and go.sum: a
-// change to them runs the test again.
+// change to them runs the test again. go test records those reads only once
+// the tests have started, so call Build from a test, not from TestMain.
 func (b *Binaries) Build(ctx context.Context, t testing.TB, pkg string) string {
 	t.Helper()
 	b.mu.Lock()
