@@ -3,6 +3,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,8 +42,10 @@ func sampleBinary(t *testing.T) string {
 //     another test starts meanwhile takes over its freed port.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	for _, s := range sample.DBServers {
-		_ = s.Terminate(context.Background())
+	for driver, s := range sample.DBServers {
+		if err := s.Terminate(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "terminate the shared %s server: %v\n", driver, err)
+		}
 	}
 	_ = binaries.Close(context.Background())
 	os.Exit(code)

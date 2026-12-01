@@ -173,8 +173,13 @@ func TestRedisClientLogsGoToTheProcessLog(t *testing.T) {
 	s, _, admin := startBoth(t, nil, "--redis.addr="+srv.Addr())
 	srv.Stop(t.Context(), t)
 
-	status, _ := get(t, admin+"/readyz") // the pool fails to dial and logs it
-	require.Equal(t, http.StatusServiceUnavailable, status)
+	// The first probe may fail on the connection the pool already holds,
+	// and drop it, before its deadline leaves time to dial; the second has
+	// none to reuse: the pool fails to dial and logs it.
+	for range 2 {
+		status, _ := get(t, admin+"/readyz")
+		require.Equal(t, http.StatusServiceUnavailable, status)
+	}
 
 	l := s.waitFor(t, "redis client", "")
 	assert.Contains(t, l.raw, `"level":"WARN"`)
