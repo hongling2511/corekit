@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sample "github.com/hongling2511/corekit/cmd/sample"
 	"github.com/hongling2511/corekit/testkit"
 )
 
@@ -27,16 +28,12 @@ type dbServer interface {
 	Terminate(ctx context.Context) error
 }
 
-// driver is a database the sample runs on, with a server of it the tests
-// share, started on first use.
+// driver is a database the sample runs on. Its server the tests share is
+// sample.DBServers[name], started on first use.
 type driver struct {
 	name      string // the value of db.driver
 	sqlDriver string // the database/sql driver query uses
 	start     func(context.Context) (dbServer, error)
-
-	once   sync.Once
-	server dbServer // terminated by TestMain
-	err    error
 }
 
 var (
@@ -49,11 +46,15 @@ var (
 	drivers = []*driver{mysqlDriver, postgresDriver}
 )
 
-// forEachDriver runs f as a subtest on each database the sample supports.
+// forEachDriver runs f as a subtest on each database the sample supports,
+// the subtests in parallel.
 func forEachDriver(t *testing.T, f func(t *testing.T, d *driver)) {
 	t.Helper()
 	for _, d := range drivers {
-		t.Run(d.name, func(t *testing.T) { f(t, d) })
+		t.Run(d.name, func(t *testing.T) {
+			t.Parallel()
+			f(t, d)
+		})
 	}
 }
 
@@ -70,9 +71,7 @@ func (d *driver) startServer(t *testing.T) dbServer {
 // newDatabase returns the DSN of a fresh, empty database on the shared server.
 func (d *driver) newDatabase(t *testing.T) string {
 	t.Helper()
-	d.once.Do(func() { d.server, d.err = d.start(context.Background()) })
-	require.NoError(t, d.err, "start %s (needs Docker)", d.name)
-	return d.server.NewDatabase(t.Context(), t)
+	return sample.DBServers[d.name].Get(t.Context(), t).NewDatabase(t.Context(), t)
 }
 
 // migratedDatabase returns the DSN of a fresh database that `sample
@@ -130,6 +129,7 @@ func (d *driver) query(t *testing.T, dsn, q string) string {
 func migratedDatabase(t *testing.T) string { return mysqlDriver.migratedDatabase(t) }
 
 func TestEveryDriverHasTheSameMigrationVersions(t *testing.T) {
+	t.Parallel()
 	want := mysqlDriver.migrationVersions(t)
 	for _, d := range drivers {
 		assert.Equal(t, want, d.migrationVersions(t), "migrations/%s holds a file for each version in migrations/mysql, and no other", d.name)
@@ -137,6 +137,7 @@ func TestEveryDriverHasTheSameMigrationVersions(t *testing.T) {
 }
 
 func TestMigrateBringsTheDatabaseToTheLatestVersion(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		dsn := d.newDatabase(t)
 		latest := strconv.Itoa(d.latestMigration(t))
@@ -163,6 +164,7 @@ func TestMigrateBringsTheDatabaseToTheLatestVersion(t *testing.T) {
 }
 
 func TestAnEmptyDriverIsMySQL(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		desc string
 		args func(t *testing.T) []string
@@ -195,6 +197,7 @@ func TestAnEmptyDriverIsMySQL(t *testing.T) {
 }
 
 func TestMigrateFailsWithoutAReachableDatabase(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ desc, driver, dsn, want string }{
 		{desc: "no DSN", driver: "mysql", want: "db.dsn: must not be empty"},
 		{desc: "no PostgreSQL DSN", driver: "postgres", want: "db.dsn: must not be empty"},
@@ -212,6 +215,7 @@ func TestMigrateFailsWithoutAReachableDatabase(t *testing.T) {
 }
 
 func TestInvalidDatabaseOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -238,6 +242,7 @@ func TestInvalidDatabaseOptionsAreRejected(t *testing.T) {
 }
 
 func TestAnUnsupportedDriverIsRejectedBeforeAnySubcommandRuns(t *testing.T) {
+	t.Parallel()
 	const want = `db.driver: invalid value "sqlite", want mysql or postgres`
 	for _, args := range [][]string{{"serve"}, {"migrate"}, {"config", "print"}, {"version"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -257,6 +262,7 @@ func TestAnUnsupportedDriverIsRejectedBeforeAnySubcommandRuns(t *testing.T) {
 }
 
 func TestTheDSNIsASecret(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ driver, dsn string }{
 		{"mysql", "app:s3cr3t-pw@tcp(db:3306)/app"},
 		{"postgres", "postgres://app:s3cr3t-pw@db:5432/app"},
@@ -275,6 +281,7 @@ func TestTheDSNIsASecret(t *testing.T) {
 }
 
 func TestUsersAreKeptInTheDatabase(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		dsn := d.migratedDatabase(t)
 		s, base := startHTTP(t, nil, d.args(dsn)...)
@@ -309,6 +316,7 @@ func TestUsersAreKeptInTheDatabase(t *testing.T) {
 }
 
 func TestMissingUsersAnswerNotFound(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for _, r := range []testkit.Response{
@@ -325,6 +333,7 @@ func TestMissingUsersAnswerNotFound(t *testing.T) {
 }
 
 func TestDatabaseErrorsAnswerWithTheDatabaseCodeAndNoSQL(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		d     *driver
 		cause string   // what the driver says of the missing table, in the log
@@ -354,6 +363,7 @@ func TestDatabaseErrorsAnswerWithTheDatabaseCodeAndNoSQL(t *testing.T) {
 }
 
 func TestReadyzFailsWhenTheDatabaseStopsWhileLivezStaysUp(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		// A server of its own, to stop without disturbing the other tests.
 		ctx := context.Background()
@@ -378,6 +388,7 @@ func TestReadyzFailsWhenTheDatabaseStopsWhileLivezStaysUp(t *testing.T) {
 }
 
 func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		d    *driver
 		want string // the list statement, as logged
@@ -406,6 +417,7 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 }
 
 func TestSlowQueriesAreMarked(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		d                *driver
 		users, secretsIn string // the start of each insert, as logged
@@ -432,14 +444,17 @@ func TestSlowQueriesAreMarked(t *testing.T) {
 				assert.Contains(t, l.raw, `"level":"WARN"`)
 				assert.Contains(t, l.raw, `"slow":true`)
 				assert.Contains(t, l.raw, `"slow_threshold":"1ns"`)
-				assert.NotContains(t, l.raw, "ada", "statements are logged without their values")
-				assert.NotContains(t, l.raw, "default", "statements are logged without their values")
+				// The random trace ID may spell "ada" by chance.
+				noTraceID := strings.ReplaceAll(l.raw, l.TraceID, "")
+				assert.NotContains(t, noTraceID, "ada", "statements are logged without their values")
+				assert.NotContains(t, noTraceID, "default", "statements are logged without their values")
 			}
 		})
 	}
 }
 
 func TestDatabaseCallsJoinTheRequestTrace(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		d      *driver
 		system string // the span's db.system.name
@@ -530,6 +545,7 @@ func TestADatabaseCallCutByTheRequestDeadlineAnswersTimeout(t *testing.T) {
 }
 
 func TestNonCanonicalUserIDsNameNoUser(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 	var ada struct{ ID, Name string }
 	testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "ada"}`), &ada)

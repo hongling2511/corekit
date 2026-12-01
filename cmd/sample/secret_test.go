@@ -20,6 +20,7 @@ type secret struct {
 }
 
 func TestSecretsAreKeptInTheDatabase(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, testSecretsAreKeptInTheDatabase)
 }
 
@@ -84,12 +85,14 @@ func keys(m map[string]json.RawMessage) []string {
 }
 
 func TestSecretsListIsEmptyAtFirst(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	assert.Empty(t, listSecrets(t, base))
 }
 
 func TestMissingSecretsAnswerNotFound(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for _, r := range []testkit.Response{
@@ -140,6 +143,7 @@ var secretTriggers = map[string]struct{ refuse, unrefuse, slow []string }{
 }
 
 func TestAUserAndItsInitialSecretAreCreatedTogetherOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, testAUserAndItsInitialSecretAreCreatedTogetherOrNotAtAll)
 }
 
@@ -168,6 +172,7 @@ func testAUserAndItsInitialSecretAreCreatedTogetherOrNotAtAll(t *testing.T, d *d
 }
 
 func TestAUserCreationCutByTheRequestDeadlineAnswersTimeoutAndKeepsNothing(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, testAUserCreationCutByTheRequestDeadlineAnswersTimeoutAndKeepsNothing)
 }
 

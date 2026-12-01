@@ -59,6 +59,7 @@ func stop(t *testing.T, s *serving) {
 }
 
 func TestUserReadsGoThroughTheRedisCache(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	rdb := redisClient(t, srv)
 	_, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
@@ -82,6 +83,7 @@ func TestUserReadsGoThroughTheRedisCache(t *testing.T) {
 }
 
 func TestUpdatesAndDeletesDropTheCachedUser(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	rdb := redisClient(t, srv)
 	_, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
@@ -104,6 +106,7 @@ func TestUpdatesAndDeletesDropTheCachedUser(t *testing.T) {
 }
 
 func TestAChangeMadeByOneProcessIsReadByAnother(t *testing.T) {
+	t.Parallel()
 	// Two replicas share the database and Redis: a change made through one
 	// drops the entry the other cached.
 	srv := testkit.StartRedis(t.Context(), t)
@@ -125,6 +128,7 @@ func TestAChangeMadeByOneProcessIsReadByAnother(t *testing.T) {
 }
 
 func TestARestartedSampleReadsNoStaleUserFromTheCache(t *testing.T) {
+	t.Parallel()
 	// Redis keeps what the previous process cached; the users it holds must
 	// still be the database's after the restart and every change.
 	srv := testkit.StartRedis(t.Context(), t)
@@ -149,6 +153,7 @@ func TestARestartedSampleReadsNoStaleUserFromTheCache(t *testing.T) {
 }
 
 func TestReadyzFailsOnceRedisStopsWhileLivezStaysUp(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	_, _, admin := startBoth(t, nil, "--redis.addr="+srv.Addr())
 
@@ -165,6 +170,7 @@ func TestReadyzFailsOnceRedisStopsWhileLivezStaysUp(t *testing.T) {
 }
 
 func TestRedisClientLogsGoToTheProcessLog(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	s, _, admin := startBoth(t, nil, "--redis.addr="+srv.Addr())
 	srv.Stop(t.Context(), t)
@@ -183,6 +189,7 @@ func TestRedisClientLogsGoToTheProcessLog(t *testing.T) {
 }
 
 func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	recv := startOTLPReceiver(t, 0)
 	s, base, admin := startBoth(t, nil, "--redis.addr="+srv.Addr(), "--tracing.endpoint="+recv.root+"/v1/traces")
@@ -228,6 +235,7 @@ func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
 }
 
 func TestUserReadsFallBackToTheDatabaseWhenRedisIsDown(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
 	var ada, got user
@@ -244,6 +252,7 @@ func TestUserReadsFallBackToTheDatabaseWhenRedisIsDown(t *testing.T) {
 }
 
 func TestRedisPasswordIsRedactedWhenPrinted(t *testing.T) {
+	t.Parallel()
 	got := printedConfig(t, nil, "--redis.addr=redis:6379", "--redis.password=hunter2")
 
 	assert.Equal(t, "redis:6379", got["redis.addr"])
@@ -251,6 +260,7 @@ func TestRedisPasswordIsRedactedWhenPrinted(t *testing.T) {
 }
 
 func TestInvalidRedisOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -417,6 +427,7 @@ func readRESPCommand(r *bufio.Reader) (raw []byte, args []string, err error) {
 }
 
 func TestALateCacheFillDoesNotReviveAChangedUser(t *testing.T) {
+	t.Parallel()
 	// A reads ada from the database and is about to cache her when B, a
 	// replica on the same database and Redis, changes her: A's fill must
 	// not bring the old ada back.
@@ -472,6 +483,7 @@ func TestALateCacheFillDoesNotReviveAChangedUser(t *testing.T) {
 }
 
 func TestNonCanonicalUserIDsNameNoUserWithOrWithoutRedis(t *testing.T) {
+	t.Parallel()
 	// "1:gen" is no user ID, though the cache keeps a key by that name
 	// once user 1 has changed.
 	srv := testkit.StartRedis(t.Context(), t)
@@ -490,6 +502,7 @@ func TestNonCanonicalUserIDsNameNoUserWithOrWithoutRedis(t *testing.T) {
 }
 
 func TestAnUnreadableCacheEntryIsReadFromTheDatabase(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	rdb := redisClient(t, srv)
 	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())

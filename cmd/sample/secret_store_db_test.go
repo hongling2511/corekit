@@ -9,7 +9,6 @@ import (
 
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
-	"github.com/hongling2511/corekit/testkit"
 )
 
 // The database store is tested against each database the sample supports,
@@ -18,25 +17,22 @@ import (
 func TestSecretDBStore(t *testing.T) {
 	for _, d := range []struct {
 		driver string
-		start  func(context.Context) (dbServer, error)
 		// otherFK adds a second foreign key on secrets.user_id, to a table
 		// others that holds no row.
 		otherFK []string
 	}{
-		{"mysql", func(ctx context.Context) (dbServer, error) { return testkit.StartMySQL(ctx) }, []string{
+		{"mysql", []string{
 			"CREATE TABLE others (id BIGINT UNSIGNED NOT NULL, PRIMARY KEY (id))",
 			"ALTER TABLE secrets ADD CONSTRAINT fk_secrets_other FOREIGN KEY (user_id) REFERENCES others (id)",
 		}},
-		{"postgres", func(ctx context.Context) (dbServer, error) { return testkit.StartPostgres(ctx) }, []string{
+		{"postgres", []string{
 			"CREATE TABLE others (id NUMERIC(20) NOT NULL, PRIMARY KEY (id))",
 			"ALTER TABLE secrets ADD CONSTRAINT fk_secrets_other FOREIGN KEY (user_id) REFERENCES others (id)",
 		}},
 	} {
 		t.Run(d.driver, func(t *testing.T) {
 			ctx := context.Background()
-			srv, err := d.start(ctx)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = srv.Terminate(ctx) })
+			srv := DBServers[d.driver].Get(ctx, t)
 			newStores := func(t *testing.T) (*db.TxManager, *userDBStore, *secretDBStore) {
 				t.Helper()
 				opts := db.NewOptions()

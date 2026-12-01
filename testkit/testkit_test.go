@@ -3,6 +3,7 @@ package testkit_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -414,4 +415,48 @@ func TestProgram(t *testing.T) {
 // outcome returns go test output without timings or "(cached)".
 func outcome(out string) string {
 	return regexp.MustCompile(`\t\(cached\)|\t[0-9.]+s| \([0-9.]+s\)`).ReplaceAllString(out, "")
+}
+
+// fakeServer is a server Shared can hold, counting its terminations.
+type fakeServer struct{ terminated int }
+
+func (s *fakeServer) Terminate(context.Context) error { s.terminated++; return nil }
+
+func TestSharedStartsTheServerOnceAndTerminatesItOnce(t *testing.T) {
+	started := 0
+	srv := &fakeServer{}
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		started++
+		return srv, nil
+	})
+
+	assert.Same(t, srv, shared.Get(t.Context(), t))
+	assert.Same(t, srv, shared.Get(t.Context(), t))
+	assert.Equal(t, 1, started)
+
+	require.NoError(t, shared.Terminate(context.Background()))
+	require.NoError(t, shared.Terminate(context.Background()))
+	assert.Equal(t, 1, srv.terminated)
+}
+
+func TestSharedFailsEveryTestOnceTheServerFailedToStart(t *testing.T) {
+	started := 0
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		started++
+		return nil, errors.New("no Docker")
+	})
+
+	assert.True(t, record(t, func(tb testing.TB) { shared.Get(t.Context(), tb) }))
+	assert.True(t, record(t, func(tb testing.TB) { shared.Get(t.Context(), tb) }))
+	assert.Equal(t, 1, started, "not started again")
+	require.NoError(t, shared.Terminate(context.Background()), "nothing to terminate")
+}
+
+func TestSharedTerminatesNothingWhenNeverUsed(t *testing.T) {
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		t.Fatal("started")
+		return nil, nil
+	})
+
+	require.NoError(t, shared.Terminate(context.Background()))
 }
