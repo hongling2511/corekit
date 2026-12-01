@@ -89,6 +89,15 @@ linters:
           deny:
             - pkg: github.com/redis/go-redis/
               desc: go-redis is used only in redisx and the code using the client it builds; take a *redis.Client from redisx.New
+        # asynq stays in worker, which runs the task queue; its types are not in worker's API.
+        asynq-only-in-worker:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/worker/**"
+          deny:
+            - pkg: github.com/hibiken/asynq
+              desc: asynq is used only in worker; queue tasks with worker.Client and handle them with worker.Server
         # testcontainers stays in testkit, which starts the containers; tests take an address from it.
         testcontainers-only-in-testkit:
           list-mode: lax
