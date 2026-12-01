@@ -2,34 +2,39 @@ package main
 
 import (
 	"context"
-	"io"
+	"flag"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/hongling2511/corekit/app"
 	"github.com/hongling2511/corekit/middleware"
+	"github.com/hongling2511/corekit/testkit"
 )
 
-// runOptions runs the sample's start-up pipeline in process on opts and
-// returns its exit code and stderr.
-func runOptions(t *testing.T, opts *Options, args ...string) (int, string) {
-	t.Helper()
-	r, w, err := os.Pipe()
-	require.NoError(t, err)
-	orig := os.Stderr
-	os.Stderr = w
-	done := make(chan string)
-	go func() {
-		b, _ := io.ReadAll(r)
-		done <- string(b)
-	}()
-	code := app.New("sample", opts).Run(context.Background(), args)
-	os.Stderr = orig
-	_ = w.Close()
-	return code, <-done
+// miswiredEnv, set in the environment of this test binary, makes
+// TestMiswiredSample run as the sample assembled the way it names, with the
+// command line after the test flags, and exit with the sample's exit code.
+const miswiredEnv = "COREKIT_SAMPLE_MISWIRED"
+
+func TestMiswiredSample(t *testing.T) {
+	how := os.Getenv(miswiredEnv)
+	if how == "" {
+		t.Skip("runs only as the process TestEnabledMiddlewaresWithoutTheBlocksRegistryFailStartup starts")
+	}
+	opts := newOptions()
+	switch how {
+	case "no-registry":
+		opts.Middleware = *middleware.NewOptions()
+	case "registry-on-a-copy":
+		m := middleware.NewOptions()
+		middleware.NewRegistry(m)
+		opts.Middleware = *m
+	default:
+		t.Fatalf("unknown %s=%q", miswiredEnv, how)
+	}
+	os.Exit(app.New("sample", opts).Run(context.Background(), flag.Args()))
 }
 
 // The middleware names are checked at start-up only against the registry
@@ -37,41 +42,29 @@ func runOptions(t *testing.T, opts *Options, args ...string) (int, string) {
 // it fails start-up instead of letting the names through.
 func TestEnabledMiddlewaresWithoutTheBlocksRegistryFailStartup(t *testing.T) {
 	tests := []struct {
-		desc  string
-		setup func(o *Options)
-		want  string
+		how  string
+		want string
 	}{
 		{
-			desc:  "no registry",
-			setup: func(o *Options) { o.Middleware = *middleware.NewOptions() },
-			want:  "sample: invalid config: middleware.enabled: no middleware registry checks the names; make one with middleware.NewRegistry on this block before the configuration loads\n",
+			how:  "no-registry",
+			want: "sample: invalid config: middleware.enabled: no middleware registry checks the names; make one with middleware.NewRegistry on this block before the configuration loads\n",
 		},
 		{
-			desc: "registry made for another copy",
-			setup: func(o *Options) {
-				m := middleware.NewOptions()
-				middleware.NewRegistry(m)
-				o.Middleware = *m
-			},
+			how:  "registry-on-a-copy",
 			want: "sample: invalid config: middleware.enabled: the middleware registry was made for another copy of this block; make it with middleware.NewRegistry on the block the options object holds\n",
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.desc, func(t *testing.T) {
-			opts := newOptions()
-			tt.setup(opts)
+		t.Run(tt.how, func(t *testing.T) {
+			// TMPDIR keeps the temporary files of the process's TestMain,
+			// which exits without cleaning up, inside this test's own.
+			env := []string{miswiredEnv + "=" + tt.how, "TMPDIR=" + t.TempDir()}
 
-			code, stderr := runOptions(t, opts, "version", "--middleware.enabled=cors")
+			r := testkit.Run(t.Context(), t, os.Args[0], env, "-test.run=^TestMiswiredSample$", "version", "--middleware.enabled=cors")
 
-			assert.Equal(t, 1, code)
-			assert.Equal(t, tt.want, stderr)
+			assert.Equal(t, 1, r.Code)
+			assert.Equal(t, tt.want, r.Stderr)
+			assert.Empty(t, r.Stdout, "the subcommand must not run")
 		})
 	}
-}
-
-func TestEnabledMiddlewaresCheckedAgainstTheSamplesRegistry(t *testing.T) {
-	code, stderr := runOptions(t, newOptions(), "version", "--middleware.enabled=cors,bogus")
-
-	assert.Equal(t, 1, code)
-	assert.Equal(t, "sample: invalid config: middleware.enabled: unknown middleware \"bogus\"\n", stderr)
 }

@@ -166,6 +166,43 @@ func shapes() []shape {
 		B []Probe `mapstructure:"b"`
 	}]{}
 
+	badLevel := Level(-1)
+	inAny := &root[struct {
+		B any `mapstructure:"b"`
+	}]{}
+	inAny.F.B = &badLevel
+
+	inOptions := &root[struct {
+		B config.Options `mapstructure:"b"`
+	}]{}
+	inOptions.F.B = &badLevel
+
+	nilInterfaces := &root[struct {
+		A any            `mapstructure:"a"`
+		B config.Options `mapstructure:"b"`
+		C any            `mapstructure:"c"`
+	}]{}
+	nilInterfaces.F.C = 7
+
+	squashedEmbedded := &root[struct {
+		Probe `mapstructure:",squash"`
+	}]{}
+	squashedEmbedded.F.Probe = newProbe(false)
+
+	hiddenGroup := &root[struct {
+		g struct {
+			B Probe `mapstructure:"b"`
+		}
+	}]{}
+
+	inArray := &root[struct {
+		B [1]Probe `mapstructure:"b"`
+	}]{}
+
+	inMap := &root[struct {
+		B map[string]Probe `mapstructure:"b"`
+	}]{}
+
 	nilGroup := &root[struct {
 		G *struct {
 			B Probe `mapstructure:"b"`
@@ -187,6 +224,13 @@ func shapes() []shape {
 		{name: "unexported field", opts: unexported, wantShapeErr: "b: unexported field holds an options block"},
 		{name: "field tagged -", opts: ignored, wantShapeErr: `b: field tagged mapstructure:"-" holds an options block`},
 		{name: "in a slice", opts: inSlice, wantShapeErr: "b: options blocks in a slice are not supported"},
+		{name: "in an array", opts: inArray, wantShapeErr: "b: options blocks in a array are not supported"},
+		{name: "in a map", opts: inMap, wantShapeErr: "b: options blocks in a map are not supported"},
+		{name: "in an any field", opts: inAny, wantShapeErr: "b: field of interface type holds an options block"},
+		{name: "in a config.Options field", opts: inOptions, wantShapeErr: "b: field of interface type holds an options block"},
+		{name: "nil and non-block interfaces", opts: nilInterfaces},
+		{name: "embedded with squash", opts: squashedEmbedded, wantShapeErr: "probe: embedded options block"},
+		{name: "exported block in an unexported group", opts: hiddenGroup, wantShapeErr: "g: unexported field holds options blocks"},
 		{name: "nil pointer to a group of blocks", opts: nilGroup, wantShapeErr: "g: nil pointer to a struct holding options blocks"},
 	}
 }
@@ -207,6 +251,10 @@ func TestEveryBlockShapeIsDrivenOrRejected(t *testing.T) {
 				return
 			}
 			require.NoError(t, addErr)
+			if s.wantErr == "" {
+				require.NoError(t, loadErr)
+				return
+			}
 			require.EqualError(t, loadErr, s.wantErr)
 			for _, p := range s.probes {
 				assert.Equal(t, []string{"AddFlags", "Complete", "Validate"}, *p.hits)
@@ -253,4 +301,104 @@ func TestPromotedMethodsOfTheOptionsObjectRun(t *testing.T) {
 
 	assert.EqualError(t, err, "invalid config: b: rejected\nguard: rejected", "the non-struct block took its flag and was validated, and so was the options object")
 	assert.Equal(t, Level(-3), level)
+}
+
+// Endpoint is a block that rejects a negative port.
+type Endpoint struct {
+	Port int `mapstructure:"port"`
+}
+
+func (e *Endpoint) AddFlags(*pflag.FlagSet) {}
+func (e *Endpoint) Complete() error         { return nil }
+func (e *Endpoint) Validate() error {
+	if e.Port < 0 {
+		return errors.New("negative port")
+	}
+	return nil
+}
+
+// replacingOptions swaps its block for another in Complete.
+type replacingOptions struct {
+	Endpoint *Endpoint `mapstructure:"endpoint"`
+}
+
+func (o *replacingOptions) AddFlags(*pflag.FlagSet) {}
+func (o *replacingOptions) Complete() error {
+	o.Endpoint = &Endpoint{Port: -1}
+	return nil
+}
+func (o *replacingOptions) Validate() error { return nil }
+
+// replacedToNilOptions drops its block in Complete.
+type replacedToNilOptions struct {
+	Endpoint *Endpoint `mapstructure:"endpoint"`
+}
+
+func (o *replacedToNilOptions) AddFlags(*pflag.FlagSet) {}
+func (o *replacedToNilOptions) Complete() error {
+	o.Endpoint = nil
+	return nil
+}
+func (o *replacedToNilOptions) Validate() error { return nil }
+
+// decodingOptions swaps its block for another while it is decoded.
+type decodingOptions struct {
+	Endpoint *Endpoint `mapstructure:"endpoint"`
+}
+
+func (o *decodingOptions) UnmarshalMapstructure(any) error {
+	o.Endpoint = &Endpoint{Port: -1}
+	return nil
+}
+func (o *decodingOptions) AddFlags(*pflag.FlagSet) {}
+func (o *decodingOptions) Complete() error         { return nil }
+func (o *decodingOptions) Validate() error         { return nil }
+
+// Each phase drives the blocks the options object holds at that moment, so
+// the block that takes effect is the one validated.
+func TestValidateSeesTheBlocksCompleteLeaves(t *testing.T) {
+	t.Run("replaced", func(t *testing.T) {
+		opts := &replacingOptions{Endpoint: &Endpoint{Port: 80}}
+
+		err := config.Load(context.Background(), opts, config.Source{})
+
+		assert.EqualError(t, err, "invalid config: endpoint: negative port")
+	})
+	t.Run("replaced while decoding", func(t *testing.T) {
+		opts := &decodingOptions{Endpoint: &Endpoint{Port: 80}}
+
+		err := config.Load(context.Background(), opts, config.Source{})
+
+		assert.EqualError(t, err, "invalid config: endpoint: negative port")
+	})
+	t.Run("set to nil", func(t *testing.T) {
+		opts := &replacedToNilOptions{Endpoint: &Endpoint{Port: 80}}
+
+		err := config.Load(context.Background(), opts, config.Source{})
+
+		assert.EqualError(t, err, "invalid options object: endpoint: nil options block; set it before start-up")
+	})
+}
+
+type shortA struct{ On bool }
+
+func (o *shortA) AddFlags(fs *pflag.FlagSet) { fs.BoolVarP(&o.On, "one", "x", false, "one") }
+func (o *shortA) Complete() error            { return nil }
+func (o *shortA) Validate() error            { return nil }
+
+type shortB struct{ On bool }
+
+func (o *shortB) AddFlags(fs *pflag.FlagSet) { fs.BoolVarP(&o.On, "two", "x", false, "two") }
+func (o *shortB) Complete() error            { return nil }
+func (o *shortB) Validate() error            { return nil }
+
+func TestAddFlagsRejectsAShorthandDeclaredTwiceNamingIt(t *testing.T) {
+	opts := &root[struct {
+		A shortA `mapstructure:"a"`
+		B shortB `mapstructure:"b"`
+	}]{}
+
+	err := config.AddFlags(opts, pflag.NewFlagSet("test", pflag.ContinueOnError))
+
+	assert.EqualError(t, err, `flag shorthand "x" of "two" is declared twice, also by "one"`)
 }

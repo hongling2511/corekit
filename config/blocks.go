@@ -20,14 +20,16 @@ import (
 // fields hold it, and opts itself is driven last; so a block's own methods,
 // like opts', handle only its fields outside the blocks inside it.
 //
-// No block is skipped silently. AddFlags and Load reject, naming the block,
-// a block that is a nil pointer, sits behind a nil pointer or in a slice,
-// array or map, is embedded, or is in a field that is unexported or tagged
-// mapstructure:"-", and a named field whose type has some but not all of
-// the methods of Options (an embedded one lends them to its parent).
-// Interface fields are not searched. A flag declared
-// twice, as when a block's parent still forwards AddFlags to it, is an
-// error naming the flag.
+// No block is skipped silently. AddFlags and Load reject, naming the
+// field, a block that is a nil pointer, sits behind a nil pointer, in a
+// slice, array or map or in an interface field (by the value it holds; a nil
+// interface holds none), is embedded, or is in a field that is unexported or
+// tagged mapstructure:"-", also inside a struct there; and a named field
+// whose type has some but not all of the methods of Options (an embedded
+// one lends them to its parent). Load finds the blocks again before every
+// phase, so it completes and validates the blocks opts holds once decoding
+// and Complete have run. A flag or shorthand declared twice, as when a
+// block's parent still forwards AddFlags to it, is an error naming the flag.
 func AddFlags(opts Options, fs *pflag.FlagSet) error {
 	blocks, err := plan(opts)
 	if err != nil {
@@ -54,6 +56,12 @@ func addFlags(fs *pflag.FlagSet, add func(*pflag.FlagSet)) error {
 		if fs.Lookup(f.Name) != nil {
 			err = fmt.Errorf("flag %q is declared twice; the pipeline declares the flags of every options block, so do not forward AddFlags to blocks", f.Name)
 			return
+		}
+		if f.Shorthand != "" {
+			if other := fs.ShorthandLookup(f.Shorthand); other != nil {
+				err = fmt.Errorf("flag shorthand %q of %q is declared twice, also by %q", f.Shorthand, f.Name, other.Name)
+				return
+			}
 		}
 		fs.AddFlag(f)
 	})
@@ -135,23 +143,52 @@ func (p *planner) fields(v reflect.Value, path string) {
 		if key == "" || key == "-" {
 			key = strings.ToLower(f.Name)
 		}
-		fieldPath := join(path, key)
+		namePath := join(path, key) // names the field in errors
+		keyPath := namePath         // the key its values take
 		if slices.Contains(opts, "squash") && f.Type.Kind() == reflect.Struct {
-			fieldPath = path
+			keyPath = path
 		}
-		switch {
-		case !f.IsExported() && isOptionsBlock(f.Type):
-			p.fail(fieldPath, "unexported field holds an options block; export it")
-		case name == "-" && isOptionsBlock(f.Type):
-			p.fail(fieldPath, `field tagged mapstructure:"-" holds an options block; give it a key`)
-		case f.Anonymous && isOptionsBlock(f.Type):
-			p.fail(fieldPath, "embedded options block; hold it in a named field instead")
-		case f.IsExported() && name != "-":
-			// An embedded type's methods are promoted to v, which uses them:
-			// only a named field can be a block missing some methods.
-			p.value(v.Field(i), fieldPath, !f.Anonymous)
-		}
+		p.field(v.Field(i), f, name, namePath, keyPath)
 	}
+}
+
+// field plans the blocks in the field f of a struct, whose value is v. A
+// panic while inspecting it becomes an error naming the field.
+func (p *planner) field(v reflect.Value, f reflect.StructField, name, namePath, keyPath string) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.fail(namePath, "cannot inspect the field: %v", r)
+		}
+	}()
+	switch {
+	case !f.IsExported() && valueHoldsBlocks(v):
+		p.fail(namePath, "unexported field holds %s; export it", blocksIn(v))
+	case name == "-" && valueHoldsBlocks(v):
+		p.fail(namePath, `field tagged mapstructure:"-" holds %s; give it a key`, blocksIn(v))
+	case f.Anonymous && isOptionsBlock(f.Type):
+		p.fail(namePath, "embedded options block; hold it in a named field instead")
+	case f.IsExported() && name != "-":
+		// An embedded type's methods are promoted to its parent, which uses
+		// them: only a named field can be a block missing some methods.
+		p.value(v, keyPath, !f.Anonymous)
+	}
+}
+
+// valueHoldsBlocks reports whether v holds an options block: by its type, or
+// for an interface by the value it holds.
+func valueHoldsBlocks(v reflect.Value) bool {
+	if v.Kind() == reflect.Interface {
+		return !v.IsNil() && valueHoldsBlocks(v.Elem())
+	}
+	return holdsBlocks(v.Type(), map[reflect.Type]bool{})
+}
+
+// blocksIn names what v holds for an error: one block or blocks inside it.
+func blocksIn(v reflect.Value) string {
+	if isOptionsBlock(v.Type()) {
+		return "an options block"
+	}
+	return "options blocks"
 }
 
 // value plans the blocks in the field value v, whose key is path. named
@@ -159,6 +196,12 @@ func (p *planner) fields(v reflect.Value, path string) {
 // of Options but not all.
 func (p *planner) value(v reflect.Value, path string, named bool) {
 	t := v.Type()
+	if t.Kind() == reflect.Interface {
+		if valueHoldsBlocks(v) {
+			p.fail(path, "field of interface type holds an options block; declare the field with the block's type")
+		}
+		return
+	}
 	if msg := partial(t); named && msg != "" {
 		p.fail(path, "%s", msg)
 		return
@@ -197,6 +240,9 @@ func (p *planner) value(v reflect.Value, path string, named bool) {
 // isOptionsBlock reports whether t, or a pointer to t, implements Options.
 func isOptionsBlock(t reflect.Type) bool {
 	options := reflect.TypeFor[Options]()
+	if t.Kind() == reflect.Interface {
+		return false // what it holds is checked by its value
+	}
 	return t.Implements(options) || (t.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(options))
 }
 

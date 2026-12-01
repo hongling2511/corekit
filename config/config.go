@@ -50,8 +50,7 @@ func Load(ctx context.Context, opts Options, src Source) error {
 	if err := checkType(reflect.TypeOf(opts)); err != nil {
 		return err
 	}
-	blocks, err := plan(opts)
-	if err != nil {
+	if _, err := plan(opts); err != nil {
 		return err
 	}
 	v := viper.New()
@@ -77,8 +76,17 @@ func Load(ctx context.Context, opts Options, src Source) error {
 	if err := v.Unmarshal(opts); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
+	// Each phase drives the blocks opts holds at that moment: decoding and
+	// Complete may replace one.
+	blocks, err := plan(opts)
+	if err != nil {
+		return err
+	}
 	if err := complete(blocks); err != nil {
 		return fmt.Errorf("complete config: %w", err)
+	}
+	if blocks, err = plan(opts); err != nil {
+		return err
 	}
 	if err := validate(blocks); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
