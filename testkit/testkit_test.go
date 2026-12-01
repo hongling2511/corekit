@@ -303,10 +303,16 @@ func TestAFileAddedToTheProgramRunsTheTestAgain(t *testing.T) {
 	require.NoError(t, err)
 	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
 	require.NoError(t, err)
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	// The probe module requires what corekit requires, so its go.mod is
+	// complete as written: go neither rewrites it nor downloads anything.
+	_, requires, ok := strings.Cut(string(mod), "\n")
+	require.True(t, ok)
 	// A module whose test builds ./program with Binaries and checks its output.
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod": "module probe\n\ngo 1.26\n\nrequire github.com/hongling2511/corekit v0.0.0\n\n" +
+		"go.mod": "module probe\n" + requires + "\nrequire github.com/hongling2511/corekit v0.0.0\n\n" +
 			"replace github.com/hongling2511/corekit => " + root + "\n",
 		"go.sum": string(sum),
 		"probe_test.go": `package probe
@@ -343,16 +349,14 @@ func TestProgram(t *testing.T) {
 			return os.Chtimes(path, old, old)
 		}))
 	}
-	goCmd := func(args ...string) string {
+	goTest := func() string {
 		age()
-		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd := exec.CommandContext(t.Context(), "go", "test", ".")
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}
-	goTest := func() string { return goCmd("test", ".") }
-	require.Empty(t, goCmd("mod", "tidy")) // so go.mod does not change from run to run
 	first, second := goTest(), goTest()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "program", "extra.go"),
 		[]byte("package main\n\nimport \"fmt\"\n\nfunc init() { fmt.Println(\"added\") }\n"), 0o644))
