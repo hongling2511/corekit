@@ -83,7 +83,8 @@ func (l Line) String(key string) string {
 }
 
 // Process is a long-running program under test, such as a server, whose
-// stdout is read line by line.
+// stdout is read line by line. WaitFor, Seen and Exit are called from one
+// goroutine at a time, like the test's own goroutine.
 type Process struct {
 	cmd    *exec.Cmd
 	lines  chan Line  // stdout lines; closed at EOF
@@ -141,6 +142,9 @@ func Start(ctx context.Context, t testing.TB, binary string, env []string, args 
 // matches within WaitTimeout or before ctx is done.
 func (p *Process) WaitFor(ctx context.Context, t testing.TB, match func(Line) bool) Line {
 	t.Helper()
+	if err := ctx.Err(); err != nil { // a done wait takes no line
+		t.Fatalf("the process did not write the line waited for: %v", err)
+	}
 	for i, l := range p.seen {
 		if !p.given[i] && match(l) {
 			p.given[i] = true

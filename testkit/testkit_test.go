@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -272,7 +274,92 @@ func TestBinariesBuildsOnceAndRemovesTheBinaryOnClose(t *testing.T) {
 	} else {
 		assert.Equal(t, 0, r.Code, r.Stderr)
 	}
-	require.NoError(t, b.Close())
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, b.Close(cancelled), context.Canceled)
 	_, err := os.Stat(binary)
+	require.NoError(t, err, "a done context removes nothing")
+	require.NoError(t, b.Close(t.Context()))
+	_, err = os.Stat(binary)
 	assert.ErrorIs(t, err, fs.ErrNotExist, "removed on Close")
+}
+
+func TestACancelledWaitForLeavesALineReadForTheNextWait(t *testing.T) {
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'first\\nsecond\\n'")
+	is := func(raw string) func(testkit.Line) bool { return func(l testkit.Line) bool { return l.Raw == raw } }
+	p.WaitFor(t.Context(), t, is("second")) // reads "first" on the way
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	failed := record(t, func(tb testing.TB) { p.WaitFor(cancelled, tb, is("first")) })
+	first := p.WaitFor(t.Context(), t, is("first"))
+
+	assert.True(t, failed, "a done context fails the wait")
+	assert.Equal(t, "first", first.Raw, "the line is still there")
+}
+
+func TestAFileAddedToTheProgramRunsTheTestAgain(t *testing.T) {
+	root, err := filepath.Abs("..")
+	require.NoError(t, err)
+	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
+	require.NoError(t, err)
+	// A module whose test builds ./program with Binaries and checks its output.
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module probe\n\ngo 1.26\n\nrequire github.com/hongling2511/corekit v0.0.0\n\n" +
+			"replace github.com/hongling2511/corekit => " + root + "\n",
+		"go.sum": string(sum),
+		"probe_test.go": `package probe
+
+import (
+	"context"
+	"testing"
+
+	"github.com/hongling2511/corekit/testkit"
+)
+
+func TestProgram(t *testing.T) {
+	var b testkit.Binaries
+	defer func() { _ = b.Close(context.Background()) }()
+	if r := testkit.Run(t.Context(), t, b.Build(t.Context(), t, "./program"), nil); r.Stdout != "ok\n" {
+		t.Fatalf("stdout %q", r.Stdout)
+	}
+}
+`,
+		"program/main.go": "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n",
+	}
+	for name, body := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
+	}
+	// go test does not cache a result that read a file changed in the last
+	// few seconds, so the files are made to look older.
+	old := time.Now().Add(-time.Hour) // one time: go test keys a file by its time
+	age := func() {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chtimes(path, old, old)
+		}))
+	}
+	goCmd := func(args ...string) string {
+		age()
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	goTest := func() string { return goCmd("test", ".") }
+	require.Empty(t, goCmd("mod", "tidy")) // so go.mod does not change from run to run
+	first, second := goTest(), goTest()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "program", "extra.go"),
+		[]byte("package main\n\nimport \"fmt\"\n\nfunc init() { fmt.Println(\"added\") }\n"), 0o644))
+	third := goTest()
+
+	require.Contains(t, first, "ok ", first)
+	require.Contains(t, second, "(cached)", "the go test cache works for this module")
+	assert.NotContains(t, third, "(cached)", "the new file runs the test again")
+	assert.Contains(t, third, `stdout "added\nok\n"`, third)
 }

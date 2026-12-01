@@ -31,9 +31,10 @@ type Binaries struct {
 // and t fails when it does not succeed.
 //
 // go test caches a result by the files the test reads, and the program is
-// built in a subprocess, so Build also reads the source files of pkg and of
-// the packages it imports from the main module, and go.mod and go.sum: a
-// change to them runs the test again. go test records those reads only once
+// built in a subprocess, so Build also reads the source files and
+// directories of pkg and of the packages it imports from the main module,
+// and go.mod and go.sum: a change to them, or a file added to one of those
+// packages, runs the test again. go test records those reads only once
 // the tests have started, so call Build from a test, not from TestMain.
 func (b *Binaries) Build(ctx context.Context, t testing.TB, pkg string) string {
 	t.Helper()
@@ -72,8 +73,11 @@ func (b *Binaries) Build(ctx context.Context, t testing.TB, pkg string) string {
 	return binary
 }
 
-// Close removes the binaries built.
-func (b *Binaries) Close() error {
+// Close removes the binaries built, unless ctx is already done.
+func (b *Binaries) Close(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.dir == "" {
@@ -106,8 +110,8 @@ const sourcesTemplate = `{{if and .Module .Module.Main}}` +
 	`{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}` +
 	`{{.Module.GoMod}}{{"\n"}}{{end}}`
 
-// readSources reads the files pkg is built from in the main module, and
-// go.sum next to each go.mod.
+// readSources reads the files pkg is built from in the main module, the
+// directories that hold them, and go.sum next to each go.mod.
 func readSources(ctx context.Context, pkg string, flags []string) error {
 	list := exec.CommandContext(ctx, "go", append(append([]string{"list", "-deps"}, flags...), "-f", sourcesTemplate, pkg)...)
 	var stderr bytes.Buffer
@@ -127,6 +131,15 @@ func readSources(ctx context.Context, pkg string, flags []string) error {
 		}
 		if filepath.Base(file) == "go.mod" {
 			_, _ = os.ReadFile(filepath.Join(filepath.Dir(file), "go.sum")) // a module may have none
+			continue
+		}
+		// go test keys a directory read by its entries: a file added to a
+		// package runs the test again.
+		if dir := filepath.Dir(file); !read[dir] {
+			read[dir] = true
+			if _, err := os.ReadDir(dir); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 			_ = d.server.Terminate(context.Background())
 		}
 	}
-	_ = binaries.Close()
+	_ = binaries.Close(context.Background())
 	os.Exit(code)
 }
 
