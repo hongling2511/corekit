@@ -40,13 +40,18 @@ type Source struct {
 // Load merges the sources into opts (a pointer to a struct), then completes
 // every block of opts (see AddFlags) and opts itself, and then validates
 // them, in the same order; every error of a step is reported, and one that
-// does not start with its block's key is prefixed with it. It returns
+// does not start with its block's key is prefixed with it. It rejects, like
+// AddFlags, the blocks it cannot drive. It returns
 // ctx's error, without loading, if ctx is already done.
 func Load(ctx context.Context, opts Options, src Source) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := checkType(reflect.TypeOf(opts)); err != nil {
+		return err
+	}
+	blocks, err := plan(opts)
+	if err != nil {
 		return err
 	}
 	v := viper.New()
@@ -72,10 +77,10 @@ func Load(ctx context.Context, opts Options, src Source) error {
 	if err := v.Unmarshal(opts); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
-	if err := complete(opts); err != nil {
+	if err := complete(blocks); err != nil {
 		return fmt.Errorf("complete config: %w", err)
 	}
-	if err := validate(opts); err != nil {
+	if err := validate(blocks); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	return nil

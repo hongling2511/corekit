@@ -178,13 +178,15 @@ type embeddedLogOptions struct {
 	log.Options
 }
 
-func TestOptionsObjectEmbeddingABlockStarts(t *testing.T) {
+func TestOptionsObjectTheBlocksOfWhichCannotBeDrivenFailsNamingTheBlock(t *testing.T) {
 	opts := &embeddedLogOptions{*log.NewOptions()}
 	var code int
 
-	_, stderr := capture(t, func() {
-		code = app.New("test", opts).Run(context.Background(), []string{"version", "--log.output=stderr"})
+	stdout, stderr := capture(t, func() {
+		code = app.New("test", opts).Run(context.Background(), []string{"version", "--log.level=info"})
 	})
 
-	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "test: invalid options object: options: embedded options block; hold it in a named field instead\n", stderr)
+	assert.Empty(t, stdout)
 }

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -60,7 +61,11 @@ func New(name string, opts config.Options, commands ...Command) *App {
 // Run executes the program with args (without the program name) and returns
 // the process exit code. Errors are written to stderr.
 func (a *App) Run(ctx context.Context, args []string) int {
-	root := a.rootCommand()
+	root, err := a.rootCommand()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", a.name, err)
+		return 1
+	}
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
 		root.PrintErrf("%s: %v\n", a.name, err)
@@ -69,10 +74,12 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	return 0
 }
 
-func (a *App) rootCommand() *cobra.Command {
+func (a *App) rootCommand() (*cobra.Command, error) {
 	var configFile string
 	optionFlags := pflag.NewFlagSet(a.name, pflag.ContinueOnError)
-	config.AddFlags(a.opts, optionFlags)
+	if err := config.AddFlags(a.opts, optionFlags); err != nil {
+		return nil, err
+	}
 
 	root := &cobra.Command{
 		Use:           a.name,
@@ -116,7 +123,7 @@ func (a *App) rootCommand() *cobra.Command {
 	for _, c := range a.commands {
 		root.AddCommand(cobraCommand(c))
 	}
-	return root
+	return root, nil
 }
 
 // start runs the pipeline steps between flag parsing and the subcommand.
