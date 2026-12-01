@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,14 +79,15 @@ func TestProtectedRoutesRejectRequestsWithoutValidCredentials(t *testing.T) {
 	ada := createUser(t, open, "ada", "correct horse")
 	expired := login(t, base, ada.ID, "correct horse")
 	time.Sleep(2100 * time.Millisecond) // past the 1s TTL, in whole seconds
-	valid := login(t, base, ada.ID, "correct horse")
+	// Signed with the server's key but valid for an hour, unlike the server's own 1s tokens.
+	valid := token{Token: mintToken(t, testJWTKey, ada.ID, time.Hour)}
 	otherKey := mintToken(t, "another-signing-key-0123456789abcdef", ada.ID, time.Hour)
 
 	for name, header := range map[string][]string{
 		"no credentials":         nil,
 		"expired token":          bearer(expired),
 		"malformed token":        {"Authorization", "Bearer not-a-jwt"},
-		"tampered token":         {"Authorization", "Bearer " + valid.Token[:len(valid.Token)-2] + "xx"},
+		"tampered token":         {"Authorization", "Bearer " + tamper(valid.Token)},
 		"token signed elsewhere": {"Authorization", "Bearer " + otherKey},
 		"unknown scheme":         {"Authorization", "Digest " + valid.Token},
 		"wrong password":         basicAuth(ada.ID, "wrong"),
@@ -305,4 +307,14 @@ func TestJWTKeyIsASecretAndChecked(t *testing.T) {
 			assert.Contains(t, r.stderr, tt.want)
 		})
 	}
+}
+
+// tamper changes the first character of tok's signature, all of whose bits count.
+func tamper(tok string) string {
+	i := strings.LastIndex(tok, ".") + 1
+	c := byte('A')
+	if tok[i] == 'A' {
+		c = 'B'
+	}
+	return tok[:i] + string(c) + tok[i+1:]
 }

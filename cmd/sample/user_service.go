@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -22,6 +23,18 @@ import (
 type transactor interface {
 	Transaction(ctx context.Context, fn func(ctx context.Context) error) error
 }
+
+// maxPasswordBytes is the longest password bcrypt takes.
+const maxPasswordBytes = 72
+
+// dummyPasswordHash is compared against when a user has no password hash.
+var dummyPasswordHash = func() string {
+	h, err := bcrypt.GenerateFromPassword([]byte("no password"), bcrypt.DefaultCost)
+	if err != nil {
+		panic(err)
+	}
+	return string(h)
+}()
 
 // initialSecretName names the secret every new user starts with.
 const initialSecretName = "default"
@@ -66,9 +79,12 @@ func (s *userService) Get(ctx context.Context, id string) (User, error) { return
 func (s *userService) Create(ctx context.Context, in CreateUser) (User, error) {
 	var hash []byte
 	if in.Password != "" {
+		if len(in.Password) > maxPasswordBytes {
+			return User{}, errx.ErrBind.Wrap(nil, fmt.Sprintf("password longer than %d bytes", maxPasswordBytes))
+		}
 		var err error
 		if hash, err = bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost); err != nil {
-			return User{}, errx.ErrBind.Wrap(err, "hash password")
+			return User{}, fmt.Errorf("hash password: %w", err)
 		}
 	}
 	var created User
@@ -108,15 +124,15 @@ func (s *userService) Delete(ctx context.Context, id string) error { return s.st
 // all errx.ErrUnauthenticated, so callers cannot tell which.
 func (s *userService) CheckPassword(ctx context.Context, id, password string) (auth.Identity, error) {
 	hash, err := s.credentials.PasswordHash(ctx, id)
-	switch {
-	case errors.Is(err, ErrUserNotFound):
-		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(err, "check password")
-	case err != nil:
+	if err != nil && !errors.Is(err, ErrUserNotFound) {
 		return auth.Identity{}, err
-	case hash == "":
-		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(nil, "user "+id+" has no password")
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+	known := err == nil && hash != ""
+	if !known {
+		// Compare all the same, so the time taken does not tell which IDs exist.
+		hash = dummyPasswordHash
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil || !known {
 		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(err, "check password of user "+id)
 	}
 	return auth.Identity{UserID: id}, nil

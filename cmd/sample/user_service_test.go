@@ -3,19 +3,28 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/hongling2511/corekit/auth"
 	"github.com/hongling2511/corekit/errx"
 )
 
 // The service's unit tests run on the in-memory fake store: no database.
 
+// newFakeUserService returns the service over a fake user store, which is
+// also its credential store, and secrets.
+func newFakeUserService(secrets secretStore) *userService {
+	users := newFakeUserStore()
+	return newUserService(noTx{}, users, users, secrets)
+}
+
 func TestServiceCreatesListsAndGetsUsers(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
+	svc := newFakeUserService(newFakeSecretStore())
 	ctx := context.Background()
 
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
@@ -33,7 +42,7 @@ func TestServiceCreatesListsAndGetsUsers(t *testing.T) {
 }
 
 func TestServiceUpdatesAUser(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
+	svc := newFakeUserService(newFakeSecretStore())
 	ctx := context.Background()
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
 	require.NoError(t, err)
@@ -48,7 +57,7 @@ func TestServiceUpdatesAUser(t *testing.T) {
 }
 
 func TestServiceDeletesAUser(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
+	svc := newFakeUserService(newFakeSecretStore())
 	ctx := context.Background()
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
 	require.NoError(t, err)
@@ -63,7 +72,7 @@ func TestServiceDeletesAUser(t *testing.T) {
 }
 
 func TestServiceReportsAMissingUserAsNotFound(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
+	svc := newFakeUserService(newFakeSecretStore())
 	ctx := context.Background()
 
 	_, getErr := svc.Get(ctx, "42")
@@ -91,10 +100,41 @@ func TestServiceCreatesAUserWithItsInitialSecret(t *testing.T) {
 	secrets := newFakeSecretStore()
 	ctx := context.Background()
 
-	ada, err := newUserService(noTx{}, newFakeUserStore(), nil, secrets).Create(ctx, CreateUser{Name: "ada"})
+	ada, err := newFakeUserService(secrets).Create(ctx, CreateUser{Name: "ada"})
 
 	require.NoError(t, err)
 	got, err := secrets.List(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []Secret{{ID: "1", UserID: ada.ID, Name: "default"}}, got)
+}
+
+func TestServiceChecksPasswordsAndKnowsTheCurrentUser(t *testing.T) {
+	svc := newFakeUserService(newFakeSecretStore())
+	ctx := context.Background()
+	ada, err := svc.Create(ctx, CreateUser{Name: "ada", Password: "correct horse"})
+	require.NoError(t, err)
+	bob, err := svc.Create(ctx, CreateUser{Name: "bob"})
+	require.NoError(t, err)
+
+	id, err := svc.CheckPassword(ctx, ada.ID, "correct horse")
+	require.NoError(t, err)
+	assert.Equal(t, auth.Identity{UserID: ada.ID}, id)
+	for _, tt := range [][2]string{{ada.ID, "wrong"}, {bob.ID, ""}, {"42", "correct horse"}} {
+		_, err := svc.CheckPassword(ctx, tt[0], tt[1])
+		assert.ErrorIs(t, err, errx.ErrUnauthenticated, tt)
+	}
+
+	me, err := svc.Me(auth.WithIdentity(ctx, id))
+	require.NoError(t, err)
+	assert.Equal(t, ada, me)
+	_, err = svc.Me(ctx)
+	assert.ErrorIs(t, err, errx.ErrUnauthenticated, "no identity")
+}
+
+func TestServiceRejectsPasswordsBcryptCannotTake(t *testing.T) {
+	svc := newFakeUserService(newFakeSecretStore())
+
+	_, err := svc.Create(context.Background(), CreateUser{Name: "ada", Password: strings.Repeat("é", 37)}) // 74 bytes
+
+	assert.Equal(t, errx.ErrBind, errx.Translate(err))
 }
