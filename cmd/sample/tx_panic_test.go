@@ -102,7 +102,7 @@ func testAPanicInTheMiddleOfCreatingAUserRollsItBack(t *testing.T, driver, sqlDr
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tracer.Stop(ctx) })
 	tx := db.NewTxManager(g)
-	users := &userHandler{svc: newUserService(tx, newUserDBStore(tx), &panickingSecretStore{secretStore: newSecretDBStore(tx)})}
+	users := &userHandler{svc: newUserService(tx, newUserDBStore(tx), newUserDBStore(tx), &panickingSecretStore{secretStore: newSecretDBStore(tx)})}
 	server := httptest.NewServer(httpx.New(httpx.NewOptions(), tracer, obs.NewMetrics(), users.routes))
 	t.Cleanup(server.Close)
 

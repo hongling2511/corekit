@@ -1,6 +1,6 @@
 // Command sample is the corekit sample binary. Its options object composes
-// the library's log, shutdown, HTTP, middleware, management, tracing,
-// database and Redis options blocks with fields of its own.
+// the library's log, shutdown, HTTP, middleware, authentication,
+// management, tracing, database and Redis options blocks with fields of its own.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/hongling2511/corekit/app"
+	"github.com/hongling2511/corekit/auth"
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
 	"github.com/hongling2511/corekit/httpx"
@@ -41,6 +42,7 @@ type Options struct {
 	Shutdown   app.ShutdownOptions `mapstructure:"shutdown"`
 	HTTP       httpx.Options       `mapstructure:"http"`
 	Middleware middleware.Options  `mapstructure:"middleware"`
+	Auth       auth.Options        `mapstructure:"auth"`
 	Admin      obs.AdminOptions    `mapstructure:"admin"`
 	Tracing    obs.TracingOptions  `mapstructure:"tracing"`
 	DB         db.Options          `mapstructure:"db"`
@@ -49,6 +51,7 @@ type Options struct {
 	Labels     map[string]string   `mapstructure:"labels"`              // free-form name/value pairs, set in the config file
 
 	middlewares *middleware.Registry // the optional middlewares; the middleware block checks middleware.enabled against it
+	strategies  *auth.Registry       // the authentication strategies; the auth block checks auth.strategy against it
 }
 
 func newOptions() *Options {
@@ -57,6 +60,7 @@ func newOptions() *Options {
 		Shutdown:   *app.NewShutdownOptions(),
 		HTTP:       *httpx.NewOptions(),
 		Middleware: *middleware.NewOptions(),
+		Auth:       *auth.NewOptions(),
 		Admin:      *obs.NewAdminOptions(),
 		Tracing:    *obs.NewTracingOptions(),
 		DB:         *db.NewOptions(),
@@ -64,6 +68,7 @@ func newOptions() *Options {
 	}
 	o.middlewares = middleware.NewRegistry(&o.Middleware)
 	o.middlewares.Register("served_by", servedBy)
+	o.strategies = auth.NewRegistry(&o.Auth)
 	return o
 }
 

@@ -28,7 +28,7 @@ func TestUnregisteredMiddlewareFailsStartupValidationNamingIt(t *testing.T) {
 
 func TestRegisteredMiddlewareNamesPassStartupValidation(t *testing.T) {
 	for _, command := range [][]string{{"version"}, {"config", "print"}} {
-		r := run(t, nil, append(command, "--middleware.enabled=cors,timeout,ratelimit,served_by")...)
+		r := run(t, nil, append(command, "--middleware.enabled=cors,timeout,ratelimit,auth,served_by")...)
 
 		assert.Equal(t, 0, r.code, r.stderr)
 	}

@@ -1,0 +1,308 @@
+package main_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/hongling2511/corekit/testkit"
+)
+
+// testJWTKey is the JWT signing key the tests serve with; startServe passes it.
+const testJWTKey = "test-signing-key-0123456789abcdef"
+
+type token struct {
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// startAuth starts serve on a fresh database twice: open, without the auth
+// middleware, to create users, and with it enabled and args. It returns
+// both base URLs and the second process.
+func startAuth(t *testing.T, args ...string) (s *serving, open, base string) {
+	t.Helper()
+	dsn := "--db.dsn=" + migratedDatabase(t)
+	_, open = startHTTP(t, nil, dsn)
+	s, base = startHTTP(t, nil, append([]string{dsn, "--middleware.enabled=auth"}, args...)...)
+	return s, open, base
+}
+
+// createUser creates a user named name with password and returns it.
+func createUser(t *testing.T, base, name, password string, header ...string) user {
+	t.Helper()
+	var u user
+	require.True(t, testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "`+name+`", "password": "`+password+`"}`, header...), &u))
+	return u
+}
+
+// login exchanges the user's ID and password for a token.
+func login(t *testing.T, base, userID, password string) token {
+	t.Helper()
+	var tok token
+	require.True(t, testkit.AssertOK(t, request(t, http.MethodPost, base+"/login", `{"user_id": "`+userID+`", "password": "`+password+`"}`), &tok))
+	require.NotEmpty(t, tok.Token)
+	return tok
+}
+
+func bearer(tok token) []string { return []string{"Authorization", "Bearer " + tok.Token} }
+
+func TestLoginTokenLetsTheServiceKnowTheCurrentUser(t *testing.T) {
+	_, open, base := startAuth(t)
+	ada := createUser(t, open, "ada", "correct horse")
+	createUser(t, open, "bob", "battery staple")
+
+	tok := login(t, base, ada.ID, "correct horse")
+	var me user
+	testkit.AssertOK(t, request(t, http.MethodGet, base+"/me", "", bearer(tok)...), &me)
+
+	assert.Equal(t, ada, me)
+}
+
+// assertUnauthenticated checks r is the unauthenticated failure: 401, the
+// envelope with code 100003 and null data.
+func assertUnauthenticated(t *testing.T, r testkit.Response) {
+	t.Helper()
+	testkit.AssertFail(t, r, http.StatusUnauthorized, 100003, "unauthenticated")
+}
+
+func TestProtectedRoutesRejectRequestsWithoutValidCredentials(t *testing.T) {
+	_, open, base := startAuth(t, "--auth.jwt.ttl=1s")
+	ada := createUser(t, open, "ada", "correct horse")
+	expired := login(t, base, ada.ID, "correct horse")
+	time.Sleep(2100 * time.Millisecond) // past the 1s TTL, in whole seconds
+	valid := login(t, base, ada.ID, "correct horse")
+	otherKey := mintToken(t, "another-signing-key-0123456789abcdef", ada.ID, time.Hour)
+
+	for name, header := range map[string][]string{
+		"no credentials":         nil,
+		"expired token":          bearer(expired),
+		"malformed token":        {"Authorization", "Bearer not-a-jwt"},
+		"tampered token":         {"Authorization", "Bearer " + valid.Token[:len(valid.Token)-2] + "xx"},
+		"token signed elsewhere": {"Authorization", "Bearer " + otherKey},
+		"unknown scheme":         {"Authorization", "Digest " + valid.Token},
+		"wrong password":         basicAuth(ada.ID, "wrong"),
+		"unknown user":           basicAuth("424242", "correct horse"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, route := range []string{"/me", "/users", "/secrets", "/nowhere"} {
+				r := request(t, http.MethodGet, base+route, "", header...)
+
+				assertUnauthenticated(t, r)
+				assert.Equal(t, r.Body.TraceID, r.Header.Get("X-Trace-Id"), route)
+			}
+		})
+	}
+	t.Run("the valid token passes", func(t *testing.T) {
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/users", "", bearer(valid)...), nil)
+	})
+}
+
+func TestLoginRejectsWrongCredentials(t *testing.T) {
+	_, open, base := startAuth(t)
+	ada := createUser(t, open, "ada", "correct horse")
+	nopass := createUser(t, open, "bob", "")
+
+	for name, body := range map[string]string{
+		"wrong password":        `{"user_id": "` + ada.ID + `", "password": "wrong"}`,
+		"unknown user":          `{"user_id": "424242", "password": "correct horse"}`,
+		"user without password": `{"user_id": "` + nopass.ID + `", "password": "x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertUnauthenticated(t, request(t, http.MethodPost, base+"/login", body))
+		})
+	}
+}
+
+func basicAuth(user, password string) []string {
+	return []string{"Authorization", "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))}
+}
+
+// mintToken signs an HS256 token for userID with key, valid for ttl.
+func mintToken(t *testing.T, key, userID string, ttl time.Duration) string {
+	t.Helper()
+	now := time.Now()
+	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": userID, "iat": now.Unix(), "exp": now.Add(ttl).Unix(), "orig_iat": now.Unix(),
+	}).SignedString([]byte(key))
+	require.NoError(t, err)
+	return s
+}
+
+// refresh exchanges tok for a new token.
+func refresh(t *testing.T, base string, tok token) testkit.Response {
+	t.Helper()
+	return request(t, http.MethodPost, base+"/refresh", `{"token": "`+tok.Token+`"}`)
+}
+
+func TestRefreshIssuesANewTokenBeforeExpiry(t *testing.T) {
+	_, open, base := startAuth(t, "--auth.jwt.ttl=3s")
+	ada := createUser(t, open, "ada", "correct horse")
+	first := login(t, base, ada.ID, "correct horse")
+	time.Sleep(1100 * time.Millisecond) // a later second, so the new token differs
+
+	var second token
+	require.True(t, testkit.AssertOK(t, refresh(t, base, first), &second))
+
+	assert.NotEqual(t, first.Token, second.Token)
+	firstExp, err := time.Parse(time.RFC3339, first.ExpiresAt)
+	require.NoError(t, err)
+	secondExp, err := time.Parse(time.RFC3339, second.ExpiresAt)
+	require.NoError(t, err)
+	assert.True(t, secondExp.After(firstExp), "%s is not after %s", secondExp, firstExp)
+	var me user
+	testkit.AssertOK(t, request(t, http.MethodGet, base+"/me", "", bearer(second)...), &me)
+	assert.Equal(t, ada, me)
+}
+
+func TestRefreshRejectsExpiredInvalidAndTooOldTokens(t *testing.T) {
+	t.Run("expired or invalid", func(t *testing.T) {
+		_, open, base := startAuth(t, "--auth.jwt.ttl=1s")
+		ada := createUser(t, open, "ada", "correct horse")
+		expired := login(t, base, ada.ID, "correct horse")
+		time.Sleep(2100 * time.Millisecond)
+
+		assertUnauthenticated(t, refresh(t, base, expired))
+		assertUnauthenticated(t, refresh(t, base, token{Token: "not-a-jwt"}))
+	})
+	t.Run("past the refresh window", func(t *testing.T) {
+		_, open, base := startAuth(t, "--auth.jwt.ttl=1h", "--auth.jwt.refresh_window=1s")
+		ada := createUser(t, open, "ada", "correct horse")
+		tok := login(t, base, ada.ID, "correct horse")
+		time.Sleep(2100 * time.Millisecond)
+
+		assertUnauthenticated(t, refresh(t, base, tok))
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/me", "", bearer(tok)...), nil) // still valid itself
+	})
+}
+
+func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
+	for _, tt := range []struct {
+		strategy          string
+		basicOK, bearerOK bool
+	}{
+		{"auto", true, true}, // the default
+		{"basic", true, false},
+		{"jwt", false, true},
+	} {
+		t.Run(tt.strategy, func(t *testing.T) {
+			_, open, base := startAuth(t, "--auth.strategy="+tt.strategy)
+			ada := createUser(t, open, "ada", "correct horse")
+			tok := login(t, base, ada.ID, "correct horse")
+
+			for scheme, h := range map[string]struct {
+				header []string
+				ok     bool
+			}{
+				"basic":  {basicAuth(ada.ID, "correct horse"), tt.basicOK},
+				"bearer": {bearer(tok), tt.bearerOK},
+			} {
+				r := request(t, http.MethodGet, base+"/me", "", h.header...)
+				if !h.ok {
+					assertUnauthenticated(t, r)
+					continue
+				}
+				var me user
+				testkit.AssertOK(t, r, &me)
+				assert.Equal(t, ada, me, scheme)
+			}
+		})
+	}
+}
+
+func TestUnknownStrategyFailsStartupValidationNamingIt(t *testing.T) {
+	for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"version"}, {"config", "print"}} {
+		t.Run(command[0], func(t *testing.T) {
+			r := run(t, nil, append(command, "--auth.strategy=bogus")...)
+
+			assert.NotEqual(t, 0, r.code)
+			assert.Contains(t, r.stderr, `auth.strategy: unknown strategy "bogus"`)
+			assert.Empty(t, r.stdout)
+		})
+	}
+}
+
+func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
+	s, open, base := startAuth(t, "--log.level=debug") // debug: the store's SQL is logged too
+	ada := createUser(t, open, "ada", "correct horse")
+	tok := login(t, base, ada.ID, "correct horse")
+
+	r := request(t, http.MethodGet, base+"/me", "", bearer(tok)...)
+	require.Equal(t, http.StatusOK, r.Status, r.Raw)
+
+	lines := requestLogs(t, s, r.Body.TraceID)
+	var msgs []string
+	for _, l := range lines {
+		var f struct {
+			UserID string `json:"user_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(l.raw), &f))
+		assert.Equal(t, ada.ID, f.UserID, l.raw)
+		msgs = append(msgs, l.Msg)
+	}
+	assert.Contains(t, msgs, "sql", "the service's store call")
+	assert.Contains(t, msgs, "http request", "the access log")
+}
+
+func TestPasswordsAreStoredOnlyAsHashes(t *testing.T) {
+	forEachDriver(t, func(t *testing.T, d *driver) {
+		dsn := d.migratedDatabase(t)
+		_, open := startHTTP(t, nil, d.args(dsn)...)
+		_, base := startHTTP(t, nil, append(d.args(dsn), "--middleware.enabled=auth")...)
+		const password = "correct horse"
+		ada := createUser(t, open, "ada", password)
+
+		stored := d.query(t, dsn, "SELECT password_hash FROM users WHERE id = "+ada.ID)
+
+		assert.NotContains(t, stored, password)
+		require.NoError(t, bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)), "a bcrypt hash of the password")
+		var me user
+		testkit.AssertOK(t, request(t, http.MethodGet, base+"/me", "", bearer(login(t, base, ada.ID, password))...), &me)
+		assert.Equal(t, ada, me)
+		read := request(t, http.MethodGet, open+"/users/"+ada.ID, "")
+		testkit.AssertOK(t, read, nil)
+		assert.NotContains(t, read.Raw, "password", "a read of the user carries no hash")
+	})
+}
+
+func TestJWTKeyIsASecretAndChecked(t *testing.T) {
+	t.Run("redacted when printed", func(t *testing.T) {
+		got := printedConfig(t, nil, "--auth.jwt.key="+testJWTKey)
+
+		assert.Equal(t, "******", got["auth.jwt.key"])
+	})
+	t.Run("too short", func(t *testing.T) {
+		for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"config", "print"}} {
+			r := run(t, nil, append(command, "--auth.jwt.key=short")...)
+
+			assert.NotEqual(t, 0, r.code)
+			assert.Contains(t, r.stderr, "auth.jwt.key: must be at least 32 bytes")
+			assert.NotContains(t, r.stderr+r.stdout, "--auth.jwt.key=short", "the key is not echoed")
+		}
+	})
+	t.Run("serve needs one", func(t *testing.T) {
+		r := run(t, nil, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn="+migratedDatabase(t))
+
+		assert.NotEqual(t, 0, r.code)
+		assert.Contains(t, r.stderr, "auth.jwt.key: must be set")
+	})
+	for _, tt := range []struct{ arg, want string }{
+		{"--auth.jwt.ttl=0s", "auth.jwt.ttl"},
+		{"--auth.jwt.refresh_window=-1s", "auth.jwt.refresh_window"},
+		{"--auth.strategy=", "auth.strategy: must not be empty"},
+	} {
+		t.Run(tt.arg, func(t *testing.T) {
+			r := run(t, nil, "config", "print", tt.arg)
+
+			assert.NotEqual(t, 0, r.code)
+			assert.Contains(t, r.stderr, tt.want)
+		})
+	}
+}

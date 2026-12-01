@@ -37,3 +37,14 @@ type userStore interface {
 	// Delete removes the user with id, or returns ErrUserNotFound.
 	Delete(ctx context.Context, id string) error
 }
+
+// credentialStore keeps users' password hashes, apart from userStore so
+// that no read of a user carries one. userDBStore implements it.
+type credentialStore interface {
+	// SetPasswordHash stores hash as the password hash of the user with
+	// userID, or returns ErrUserNotFound.
+	SetPasswordHash(ctx context.Context, userID, hash string) error
+	// PasswordHash returns the password hash of the user with userID, ""
+	// when it has none, or ErrUserNotFound.
+	PasswordHash(ctx context.Context, userID string) (string, error)
+}

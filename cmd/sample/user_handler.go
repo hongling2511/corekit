@@ -17,6 +17,7 @@ func (h *userHandler) routes(r gin.IRouter) {
 	r.POST("/users", h.create)
 	r.PUT("/users/:id", h.update)
 	r.DELETE("/users/:id", h.delete)
+	r.GET("/me", h.me)
 }
 
 func (h *userHandler) list(c *gin.Context) {
@@ -41,8 +42,13 @@ type userRequest struct {
 	Name string `json:"name" binding:"required,max=255"` // the users.name column holds 255 characters
 }
 
+type createUserRequest struct {
+	Name     string `json:"name" binding:"required,max=255"`
+	Password string `json:"password" binding:"max=72"` // bcrypt takes at most 72 bytes
+}
+
 func (h *userHandler) create(c *gin.Context) {
-	var req userRequest
+	var req createUserRequest
 	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
@@ -75,4 +81,13 @@ func (h *userHandler) delete(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, nil)
+}
+
+func (h *userHandler) me(c *gin.Context) {
+	user, err := h.svc.Me(c.Request.Context())
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.OK(c, user)
 }

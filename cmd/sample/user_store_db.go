@@ -14,8 +14,9 @@ import (
 
 // userRow is a row of the users table.
 type userRow struct {
-	ID   uint64 `gorm:"primaryKey"`
-	Name string
+	ID           uint64 `gorm:"primaryKey"`
+	Name         string
+	PasswordHash string // a bcrypt hash; "" when the user has no password
 }
 
 func (userRow) TableName() string { return "users" }
@@ -107,6 +108,46 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 		return ErrUserNotFound.Wrap(nil, "user "+id)
 	}
 	return nil
+}
+
+func (s *userDBStore) SetPasswordHash(ctx context.Context, userID, hash string) error {
+	key, ok := parseID(userID)
+	if !ok {
+		return ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	conn := s.tx.Conn(ctx)
+	res := conn.Model(&userRow{ID: key}).Update("password_hash", hash)
+	if res.Error != nil {
+		return dbError(ctx, res.Error, "set password of user "+userID)
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	// As in Update: zero rows also for an unchanged row on MySQL.
+	err := conn.Select("id").Take(&userRow{}, key).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	if err != nil {
+		return dbError(ctx, err, "set password of user "+userID)
+	}
+	return nil
+}
+
+func (s *userDBStore) PasswordHash(ctx context.Context, userID string) (string, error) {
+	key, ok := parseID(userID)
+	if !ok {
+		return "", ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	var r userRow
+	err := s.tx.Conn(ctx).Select("password_hash").Take(&r, key).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	if err != nil {
+		return "", dbError(ctx, err, "get password of user "+userID)
+	}
+	return r.PasswordHash, nil
 }
 
 // parseID turns a user or secret ID into its key. An ID that is not one, or not in

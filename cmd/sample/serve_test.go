@@ -35,7 +35,7 @@ type serving struct {
 func startServe(t *testing.T, env []string, args ...string) *serving {
 	t.Helper()
 	dsn := migratedDatabase(t)
-	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn}, args...)
+	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn, "--auth.jwt.key=" + testJWTKey}, args...)
 	return &serving{testkit.Start(t.Context(), t, sampleBinary(t), env, args...)}
 }
 

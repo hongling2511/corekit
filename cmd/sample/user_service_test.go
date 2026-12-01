@@ -15,7 +15,7 @@ import (
 // The service's unit tests run on the in-memory fake store: no database.
 
 func TestServiceCreatesListsAndGetsUsers(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), newFakeSecretStore())
+	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
 	ctx := context.Background()
 
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
@@ -33,7 +33,7 @@ func TestServiceCreatesListsAndGetsUsers(t *testing.T) {
 }
 
 func TestServiceUpdatesAUser(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), newFakeSecretStore())
+	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
 	ctx := context.Background()
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestServiceUpdatesAUser(t *testing.T) {
 }
 
 func TestServiceDeletesAUser(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), newFakeSecretStore())
+	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
 	ctx := context.Background()
 	ada, err := svc.Create(ctx, CreateUser{Name: "ada"})
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestServiceDeletesAUser(t *testing.T) {
 }
 
 func TestServiceReportsAMissingUserAsNotFound(t *testing.T) {
-	svc := newUserService(noTx{}, newFakeUserStore(), newFakeSecretStore())
+	svc := newUserService(noTx{}, newFakeUserStore(), nil, newFakeSecretStore())
 	ctx := context.Background()
 
 	_, getErr := svc.Get(ctx, "42")
@@ -82,7 +82,7 @@ func TestServicePassesAStoreFailureOn(t *testing.T) {
 	cause := errx.ErrDatabase.Wrap(errors.New("dial tcp 10.0.0.7:3306: connection refused"), "list users")
 	store.EXPECT().List(gomock.Any()).Return(nil, cause)
 
-	_, err := newUserService(noTx{}, store, newFakeSecretStore()).List(context.Background())
+	_, err := newUserService(noTx{}, store, nil, newFakeSecretStore()).List(context.Background())
 
 	assert.Equal(t, errx.ErrDatabase, errx.Translate(err))
 }
@@ -91,7 +91,7 @@ func TestServiceCreatesAUserWithItsInitialSecret(t *testing.T) {
 	secrets := newFakeSecretStore()
 	ctx := context.Background()
 
-	ada, err := newUserService(noTx{}, newFakeUserStore(), secrets).Create(ctx, CreateUser{Name: "ada"})
+	ada, err := newUserService(noTx{}, newFakeUserStore(), nil, secrets).Create(ctx, CreateUser{Name: "ada"})
 
 	require.NoError(t, err)
 	got, err := secrets.List(ctx)

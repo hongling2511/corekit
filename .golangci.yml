@@ -89,6 +89,17 @@ linters:
           deny:
             - pkg: github.com/redis/go-redis/
               desc: go-redis is used only in redisx and the code using the client it builds; take a *redis.Client from redisx.New
+        # golang-jwt stays in auth, which issues and verifies tokens; its types never reach auth's API.
+        # Tests may use it to forge tokens.
+        golang-jwt-only-in-auth:
+          list-mode: lax
+          files:
+            - $all
+            - "!$test"
+            - "!${config-path}/auth/**"
+          deny:
+            - pkg: github.com/golang-jwt/
+              desc: golang-jwt is used only in auth; issue and verify tokens with auth.JWT
         # testcontainers stays in testkit, which starts the containers; tests take an address from it.
         testcontainers-only-in-testkit:
           list-mode: lax
