@@ -203,6 +203,34 @@ func shapes() []shape {
 		B map[string]Probe `mapstructure:"b"`
 	}]{}
 
+	optionsSlice := &root[struct {
+		Items []config.Options `mapstructure:"items"`
+	}]{}
+
+	optionsMap := &root[struct {
+		Items map[string]config.Options `mapstructure:"items"`
+	}]{}
+
+	anyMapLevel := Level(-1)
+	blockInAnyMap := &root[struct {
+		Items map[string]any `mapstructure:"items"`
+	}]{}
+	blockInAnyMap.F.Items = map[string]any{"port": &anyMapLevel}
+
+	blockInAnySlice := &root[struct {
+		Items []any `mapstructure:"items"`
+	}]{}
+	blockInAnySlice.F.Items = []any{1, []any{newProbe(false)}}
+
+	plainContainers := &root[struct {
+		M map[string]any `mapstructure:"m"`
+		S []any          `mapstructure:"s"`
+	}]{}
+	plainContainers.F.M = map[string]any{"a": 1, "b": []any{"x"}}
+	plainContainers.F.S = []any{map[string]any{"k": "v"}}
+
+	embeddedInterface := &embeddedOptionsInterface{}
+
 	nilGroup := &root[struct {
 		G *struct {
 			B Probe `mapstructure:"b"`
@@ -229,6 +257,12 @@ func shapes() []shape {
 		{name: "in an any field", opts: inAny, wantShapeErr: "b: field of interface type holds an options block"},
 		{name: "in a config.Options field", opts: inOptions, wantShapeErr: "b: field of interface type holds an options block"},
 		{name: "nil and non-block interfaces", opts: nilInterfaces},
+		{name: "slice of config.Options, empty", opts: optionsSlice, wantShapeErr: "items: options blocks in a slice are not supported"},
+		{name: "map of config.Options, empty", opts: optionsMap, wantShapeErr: "items: options blocks in a map are not supported"},
+		{name: "block held in a map of any", opts: blockInAnyMap, wantShapeErr: "items: options blocks in a map are not supported"},
+		{name: "block nested in a slice of any", opts: blockInAnySlice, wantShapeErr: "items: options blocks in a slice are not supported"},
+		{name: "containers of plain values", opts: plainContainers},
+		{name: "embedded config.Options interface, nil", opts: embeddedInterface, wantShapeErr: "options: embedded options block"},
 		{name: "embedded with squash", opts: squashedEmbedded, wantShapeErr: "probe: embedded options block"},
 		{name: "exported block in an unexported group", opts: hiddenGroup, wantShapeErr: "g: unexported field holds options blocks"},
 		{name: "nil pointer to a group of blocks", opts: nilGroup, wantShapeErr: "g: nil pointer to a struct holding options blocks"},
@@ -301,6 +335,12 @@ func TestPromotedMethodsOfTheOptionsObjectRun(t *testing.T) {
 
 	assert.EqualError(t, err, "invalid config: b: rejected\nguard: rejected", "the non-struct block took its flag and was validated, and so was the options object")
 	assert.Equal(t, Level(-3), level)
+}
+
+// embeddedOptionsInterface takes all its methods from an embedded, nil,
+// config.Options.
+type embeddedOptionsInterface struct {
+	config.Options
 }
 
 // Endpoint is a block that rejects a negative port.

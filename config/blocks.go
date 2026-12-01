@@ -22,8 +22,10 @@ import (
 //
 // No block is skipped silently. AddFlags and Load reject, naming the
 // field, a block that is a nil pointer, sits behind a nil pointer, in a
-// slice, array or map or in an interface field (by the value it holds; a nil
-// interface holds none), is embedded, or is in a field that is unexported or
+// slice, array or map (whose element type declares Options, or whose values
+// hold a block) or in an interface field (by the value it holds; a nil
+// interface holds none), is embedded (also as a config.Options interface),
+// or is in a field that is unexported or
 // tagged mapstructure:"-", also inside a struct there; and a named field
 // whose type has some but not all of the methods of Options (an embedded
 // one lends them to its parent). Load finds the blocks again before every
@@ -165,7 +167,7 @@ func (p *planner) field(v reflect.Value, f reflect.StructField, name, namePath, 
 		p.fail(namePath, "unexported field holds %s; export it", blocksIn(v))
 	case name == "-" && valueHoldsBlocks(v):
 		p.fail(namePath, `field tagged mapstructure:"-" holds %s; give it a key`, blocksIn(v))
-	case f.Anonymous && isOptionsBlock(f.Type):
+	case f.Anonymous && (isOptionsBlock(f.Type) || declaresOptions(f.Type)):
 		p.fail(namePath, "embedded options block; hold it in a named field instead")
 	case f.IsExported() && name != "-":
 		// An embedded type's methods are promoted to its parent, which uses
@@ -174,11 +176,25 @@ func (p *planner) field(v reflect.Value, f reflect.StructField, name, namePath, 
 	}
 }
 
-// valueHoldsBlocks reports whether v holds an options block: by its type, or
-// for an interface by the value it holds.
+// valueHoldsBlocks reports whether v holds an options block: by its type,
+// or, for an interface and the elements of a slice, array or map, by the
+// values it holds.
 func valueHoldsBlocks(v reflect.Value) bool {
-	if v.Kind() == reflect.Interface {
+	switch v.Kind() {
+	case reflect.Interface:
 		return !v.IsNil() && valueHoldsBlocks(v.Elem())
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if valueHoldsBlocks(v.Index(i)) {
+				return true
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if valueHoldsBlocks(it.Value()) {
+				return true
+			}
+		}
 	}
 	return holdsBlocks(v.Type(), map[reflect.Type]bool{})
 }
@@ -231,7 +247,7 @@ func (p *planner) value(v reflect.Value, path string, named bool) {
 		p.fields(v.Elem(), path)
 		delete(p.onPath, v.Pointer())
 	case t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map:
-		if holdsBlocks(t.Elem(), map[reflect.Type]bool{}) {
+		if valueHoldsBlocks(v) {
 			p.fail(path, "options blocks in a %s are not supported", t.Kind())
 		}
 	}
@@ -244,6 +260,12 @@ func isOptionsBlock(t reflect.Type) bool {
 		return false // what it holds is checked by its value
 	}
 	return t.Implements(options) || (t.Kind() != reflect.Pointer && reflect.PointerTo(t).Implements(options))
+}
+
+// declaresOptions reports whether t is an interface type whose values are
+// all options blocks, such as config.Options.
+func declaresOptions(t reflect.Type) bool {
+	return t.Kind() == reflect.Interface && t.Implements(reflect.TypeFor[Options]())
 }
 
 // partial describes a type t that has some of the methods of Options, by
@@ -275,9 +297,10 @@ func partial(t reflect.Type) string {
 }
 
 // holdsBlocks reports whether a value of type t can hold an options block,
-// through exported fields, pointers, slices, arrays and maps.
+// through exported fields, pointers, slices, arrays and maps; an interface
+// type can when it declares the methods of Options.
 func holdsBlocks(t reflect.Type, seen map[reflect.Type]bool) bool {
-	if isOptionsBlock(t) {
+	if isOptionsBlock(t) || declaresOptions(t) {
 		return true
 	}
 	if seen[t] {
