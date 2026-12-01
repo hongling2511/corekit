@@ -12,5 +12,6 @@
 | 100008 | 504 | 4 | request timed out |
 | 100009 | 429 | 8 | too many requests |
 | 100010 | 499 | 1 | client closed request |
+| 100011 | 415 | 2 | unsupported media type |
 | 110001 | 404 | 5 | user not found |
 | 110002 | 404 | 5 | secret not found |

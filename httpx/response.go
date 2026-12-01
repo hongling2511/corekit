@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -97,10 +99,30 @@ func Bind(c *gin.Context, obj any) error {
 	return nil
 }
 
+// BindJSON decodes the request body into obj as JSON, whatever the method,
+// with gin's validation tags. A request with a body whose Content-Type is not
+// application/json (in any case; parameters such as charset are allowed)
+// fails with errx.ErrUnsupportedMediaType, with the type it got as its
+// detail; any other failure, a missing body included, is errx.ErrBind
+// wrapping the cause as with Bind. Either is ready for Fail.
+func BindJSON(c *gin.Context, obj any) error {
+	if ct := c.ContentType(); c.Request.ContentLength != 0 && !strings.EqualFold(ct, binding.MIMEJSON) {
+		return errx.ErrUnsupportedMediaType.Wrap(nil, fmt.Sprintf("bind request: content type %q is not %s", ct, binding.MIMEJSON))
+	}
+	if err := bindJSON(c, obj); err != nil {
+		return errx.ErrBind.Wrap(err, "bind request")
+	}
+	return nil
+}
+
 func bind(c *gin.Context, obj any) error {
 	if binding.Default(c.Request.Method, c.ContentType()) != binding.JSON {
 		return c.ShouldBind(obj)
 	}
+	return bindJSON(c, obj)
+}
+
+func bindJSON(c *gin.Context, obj any) error {
 	if c.Request.Body == nil {
 		return errors.New("empty request body")
 	}
