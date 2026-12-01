@@ -52,17 +52,16 @@ func (h *taskHandler) welcome(c *gin.Context) {
 	httpx.OK(c, queuedTask{TaskID: id})
 }
 
+// deadTask is what the anonymous listing shows of a dead task: never its
+// payload or its last error, which may hold personal or internal details.
 type deadTask struct {
-	ID       string          `json:"id"`
-	Type     string          `json:"type"`
-	Payload  json.RawMessage `json:"payload"` // the sample's payloads are JSON
-	Retried  int             `json:"retried"`
-	Error    string          `json:"error"`
-	FailedAt time.Time       `json:"failed_at"`
+	ID       string    `json:"id"`
+	Type     string    `json:"type"`
+	Retried  int       `json:"retried"`
+	FailedAt time.Time `json:"failed_at"`
 }
 
-// dead lists the dead tasks, the most recent failure first. It is an
-// operator's view: put it behind authentication in a real service.
+// dead lists the dead tasks, the most recent failure first.
 func (h *taskHandler) dead(c *gin.Context) {
 	tasks, err := h.queue.DeadTasks(c.Request.Context(), deadTasksLimit)
 	if err != nil {
@@ -71,7 +70,7 @@ func (h *taskHandler) dead(c *gin.Context) {
 	}
 	items := make([]deadTask, 0, len(tasks))
 	for _, t := range tasks {
-		items = append(items, deadTask{ID: t.ID, Type: t.Type, Payload: t.Payload, Retried: t.Retried, Error: t.Error, FailedAt: t.FailedAt})
+		items = append(items, deadTask{ID: t.ID, Type: t.Type, Retried: t.Retried, FailedAt: t.FailedAt})
 	}
 	httpx.List(c, items, len(items))
 }

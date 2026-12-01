@@ -13,6 +13,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/pflag"
+
+	"github.com/hongling2511/corekit/log"
 )
 
 // Options is the Redis options block. Embed it in an options object under
@@ -66,12 +68,19 @@ type Tracer interface {
 	StartClientSpan(ctx context.Context, name string) (context.Context, func(err error, attrs map[string]string))
 }
 
+// Client is go-redis's client, the type New returns. Code that borrows the
+// program's client, such as worker, names it as redisx.Client without
+// importing go-redis.
+type Client = redis.Client
+
 // New returns a client configured by opts whose calls are spans started
 // with tracer: "redis GET", "redis SET", and so on, "redis PIPELINE" for a
-// pipeline, except the readiness check Ping. It does not connect:
+// pipeline, except the readiness check Ping and the calls made with a
+// context that carries no trace ID (see log.TraceID), such as a task
+// queue's polling: those would each start a trace of their own. It does not connect:
 // connections are opened on first use. Every call honours its context's deadline and cancellation. Close the
 // client once the program is done with it.
-func New(opts *Options, tracer Tracer) *redis.Client {
+func New(opts *Options, tracer Tracer) *Client {
 	c := redis.NewClient(&redis.Options{
 		Addr:                  opts.Addr,
 		Password:              opts.Password,
@@ -90,7 +99,7 @@ func (tracingHook) DialHook(next redis.DialHook) redis.DialHook { return next }
 
 func (h tracingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if ctx.Value(untracedKey{}) != nil {
+		if !traced(ctx) {
 			return next(ctx, cmd)
 		}
 		op := strings.ToUpper(cmd.Name())
@@ -103,7 +112,7 @@ func (h tracingHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 
 func (h tracingHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
-		if ctx.Value(untracedKey{}) != nil {
+		if !traced(ctx) {
 			return next(ctx, cmds) // a connection's handshake is a pipeline too
 		}
 		ctx, end := h.tracer.StartClientSpan(ctx, "redis PIPELINE")
@@ -128,6 +137,12 @@ func callErr(err error) error {
 
 // untracedKey marks a context whose calls are not traced.
 type untracedKey struct{}
+
+// traced reports whether the calls made with ctx are spans: those of a
+// request, a task or other traced work, not of Ping.
+func traced(ctx context.Context) bool {
+	return ctx.Value(untracedKey{}) == nil && log.TraceID(ctx) != ""
+}
 
 // Ping reports whether the server of client answers within ctx; register
 // it as the "redis" readiness check. It is not traced: every probe would

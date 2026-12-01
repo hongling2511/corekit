@@ -2,6 +2,7 @@ package main_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -177,19 +178,17 @@ func TestATaskWhoseRetriesRunOutGoesToTheDeadLetterQueue(t *testing.T) {
 	assert.True(t, last.Dead, "the last retry failed")
 	var dead []map[string]any
 	require.Eventually(t, func() bool { dead = deadTasks(t, base); return len(dead) == 1 }, 5*time.Second, 50*time.Millisecond)
+	// The anonymous listing shows what identifies the task, never its
+	// payload or its error, which may hold personal or internal details.
+	assert.ElementsMatch(t, []string{"id", "type", "retried", "failed_at"}, slices.Collect(maps.Keys(dead[0])))
 	assert.Equal(t, id, dead[0]["id"])
 	assert.Equal(t, "demo", dead[0]["type"])
-	assert.Equal(t, map[string]any{"id": "doomed", "fail": 100.0}, dead[0]["payload"])
 	assert.Equal(t, 2.0, dead[0]["retried"])
-	assert.Equal(t, "demo task failure", dead[0]["error"])
-	assert.NotEmpty(t, dead[0]["failed_at"])
+	failedAt, err := time.Parse(time.RFC3339, dead[0]["failed_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), failedAt, time.Minute)
 	// It is not run again.
 	time.Sleep(1500 * time.Millisecond)
-	for _, l := range w.seen() {
-		if l.Msg == "demo task started" {
-			assert.NotContains(t, l.raw, `"retried":3`)
-		}
-	}
 	assert.Len(t, slices.DeleteFunc(w.seen(), func(l logLine) bool { return l.Msg != "demo task started" }), 3)
 }
 
@@ -337,22 +336,25 @@ func TestStoppingTheWorkerFinishesTheTasksInFlight(t *testing.T) {
 	}, events)
 }
 
-func TestATaskStillRunningAtTheShutdownTimeoutGoesBackToTheQueue(t *testing.T) {
+func TestAWorkerStillRunningATaskAtTheShutdownTimeoutExitsUncleanlyInTime(t *testing.T) {
+	// The run is given up at the timeout itself; its task is put back in
+	// the queue, or taken back by the queue once its lease expires, which is
+	// too slow to wait for here.
 	srv := testkit.StartRedis(t.Context(), t)
 	_, base := startHTTP(t, demoRoutes, "--redis.addr="+srv.Addr())
 	w := startWorker(t, srv, demoRoutes, "--shutdown.timeout=2s")
 	queueDemo(t, base, `{"id":"too-long","sleep":"10s"}`)
 	waitForDemo(t, w, "demo task started", "too-long")
 
+	began := time.Now()
 	require.NoError(t, w.Signal(t.Context(), syscall.SIGTERM))
 	code, _ := w.exit(t)
 
 	assert.NotEqual(t, 0, code)
-	assert.Contains(t, w.Stderr(), "tasks still running, put back in the queue")
-	// Another worker runs it again, from the start.
-	next := startWorker(t, srv, demoRoutes)
-	waitForDemo(t, next, "demo task started", "too-long")
-	assert.Empty(t, deadTasks(t, base))
+	assert.Contains(t, w.Stderr(), "stop timed out after 2s")
+	assert.GreaterOrEqual(t, time.Since(began), 2*time.Second, "the run had the whole timeout")
+	assert.Less(t, time.Since(began), 5*time.Second)
+	assert.Empty(t, deadTasks(t, base), "not a failure of the task")
 }
 
 func TestTheWorkerNeedsRedis(t *testing.T) {
@@ -372,4 +374,87 @@ func TestInvalidWorkerOptionsAreRejected(t *testing.T) {
 		key, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 		assert.Contains(t, r.stderr, key+": invalid value", arg)
 	}
+}
+
+// logTime returns the time a log line was written.
+func logTime(t *testing.T, l logLine) time.Time {
+	t.Helper()
+	var f struct {
+		Time time.Time `json:"time"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(l.raw), &f), l.raw)
+	return f.Time
+}
+
+func TestADelayedTaskNeverStartsEarlyWhateverTheSubsecondItIsQueuedAt(t *testing.T) {
+	base, w := startQueue(t)
+	const n = 8
+	queued := map[string]time.Time{}
+	for i := range n {
+		id := "phase" + strconv.Itoa(i)
+		queued[id] = time.Now()
+		queueDemo(t, base, `{"id":"`+id+`","delay":"1s"}`)
+		time.Sleep(time.Second / n) // spread over the phases of a second
+	}
+
+	for id, at := range queued {
+		started := logTime(t, waitForDemo(t, w, "demo task started", id))
+		assert.GreaterOrEqual(t, started.Sub(at), time.Second, "%s started %s after it was queued", id, started.Sub(at))
+	}
+}
+
+func TestARetryNeverStartsBeforeItsDelayWhateverTheSubsecondItFailsAt(t *testing.T) {
+	base, w := startQueue(t, "--worker.retry_delay=1s")
+	const n = 8
+	ids := map[string]string{}
+	for i := range n {
+		demo := "retry" + strconv.Itoa(i)
+		ids[queueDemo(t, base, `{"id":"`+demo+`","fail":1}`)] = demo
+		time.Sleep(time.Second / n)
+	}
+
+	for id, demo := range ids {
+		failed := logTime(t, waitForTask(t, w, "task failed", id).logLine)
+		waitForDemo(t, w, "demo task started", demo) // the first run
+		retried := logTime(t, waitForDemo(t, w, "demo task started", demo))
+		assert.GreaterOrEqual(t, retried.Sub(failed), time.Second, "%s retried %s after it failed", demo, retried.Sub(failed))
+	}
+}
+
+func TestATaskThatFinishesWithinTheShutdownTimeoutIsNotCutShort(t *testing.T) {
+	base, w := startQueue(t, "--shutdown.timeout=2s")
+	id := queueDemo(t, base, `{"id":"just-in-time","sleep":"1800ms"}`)
+	waitForDemo(t, w, "demo task started", "just-in-time")
+
+	require.NoError(t, w.Signal(t.Context(), syscall.SIGTERM))
+
+	waitForTask(t, w, "task done", id)
+	code, _ := w.exit(t)
+	assert.Equal(t, 0, code, w.Stderr())
+}
+
+func TestTheWorkerPollingTheQueueStartsNoTrace(t *testing.T) {
+	srv := testkit.StartRedis(t.Context(), t)
+	recv := startOTLPReceiver(t, 0)
+	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr(), "--with_worker", "--tracing.endpoint="+recv.root+"/v1/traces")
+	ada := createUser(t, base, "ada")
+	r := request(t, http.MethodPost, base+"/users/"+ada.ID+"/welcome", "")
+	s.waitFor(t, "task done", "")
+	time.Sleep(time.Second) // the worker polls the queue meanwhile
+	stop(t, s)
+
+	var roots []string
+	var task span
+	for _, e := range recv.got() {
+		for _, sp := range decodeSpans(t, e.body) {
+			if sp.parentID == "" {
+				roots = append(roots, sp.name)
+			}
+			if sp.name == "task user:welcome" {
+				task = sp
+			}
+		}
+	}
+	assert.ElementsMatch(t, []string{"POST /users", "POST /users/:id/welcome"}, roots, "only the requests start traces")
+	assert.Equal(t, r.Body.TraceID, task.traceID, "the task's span is in the trace of the request that queued it")
 }

@@ -76,10 +76,10 @@ func runDemo(ctx context.Context, payload []byte) error {
 	return nil
 }
 
-// newWorker returns the task worker with the sample's handlers registered,
-// and the demo one when demo is set.
-func newWorker(opts *Options, tracer *obs.Tracer, metrics *obs.Metrics, demo bool) *worker.Server {
-	w := worker.NewServer(&opts.Worker, &opts.Redis, tracer, metrics)
+// newWorker returns the task worker, borrowing rdb, with the sample's
+// handlers registered, and the demo one when demo is set.
+func newWorker(opts *Options, rdb *redisx.Client, tracer *obs.Tracer, metrics *obs.Metrics, demo bool) *worker.Server {
+	w := worker.NewServer(&opts.Worker, rdb, tracer, metrics)
 	w.Handle(welcomeTask, sendWelcome)
 	if demo {
 		w.Handle(demoTask, runDemo)
@@ -110,12 +110,13 @@ func workerCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
-			rdb := redisx.New(&opts.Redis, tracer) // the readiness check's
+			// The worker and the readiness check share the process's one client.
+			rdb := redisx.New(&opts.Redis, tracer)
 			defer func() { _ = rdb.Close() }()
 			metrics := obs.NewMetrics()
 			admin := obs.NewAdmin(&opts.Admin, metrics)
 			admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, rdb) })
-			return app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, newWorker(opts, tracer, metrics, demo))
+			return app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, newWorker(opts, rdb, tracer, metrics, demo))
 		},
 	}
 }

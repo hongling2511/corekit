@@ -108,21 +108,21 @@ func serveCommand(opts *Options) app.Command {
 			tx := db.NewTxManager(database)
 			dbUsers := newUserDBStore(tx)
 			var store userStore = dbUsers
-			var cache *redis.Client
+			// One Redis client, one connection pool, for the process: the cache,
+			// the task queue and the readiness check borrow it.
+			var rdb *redis.Client
 			if opts.Redis.Addr != "" {
-				cache = redisx.New(&opts.Redis, tracer)
-				defer func() { _ = cache.Close() }()
-				store = newCachedUserStore(store, cache)
+				rdb = redisx.New(&opts.Redis, tracer)
+				defer func() { _ = rdb.Close() }()
+				store = newCachedUserStore(store, rdb)
 			}
 			secretStore := newSecretDBStore(tx)
 			userSvc := newUserService(tx, store, secretStore)
 			users := &userHandler{svc: userSvc}
 			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
 			var tasks *taskHandler
-			if opts.Redis.Addr != "" {
-				queue := worker.NewClient(&opts.Worker, &opts.Redis, tracer)
-				defer func() { _ = queue.Close(context.WithoutCancel(ctx)) }()
-				tasks = &taskHandler{users: userSvc, queue: queue}
+			if rdb != nil {
+				tasks = &taskHandler{users: userSvc, queue: worker.NewClient(&opts.Worker, rdb, tracer)}
 			}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
@@ -143,8 +143,8 @@ func serveCommand(opts *Options) app.Command {
 			// spans are flushed after them, all within shutdown.timeout.
 			admin := obs.NewAdmin(&opts.Admin, metrics)
 			admin.AddReadinessCheck("db", func(ctx context.Context) error { return db.Ping(ctx, database) })
-			if cache != nil {
-				admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, cache) })
+			if rdb != nil {
+				admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, rdb) })
 			}
 			for _, c := range checks {
 				admin.AddReadinessCheck(c.name, c.check)
@@ -153,7 +153,7 @@ func serveCommand(opts *Options) app.Command {
 			if opts.WithWorker {
 				// The worker starts before the HTTP server and stops after it:
 				// the tasks its last requests queue can still run.
-				components = append(components, newWorker(opts, tracer, metrics, demo))
+				components = append(components, newWorker(opts, rdb, tracer, metrics, demo))
 			}
 			// The drain runs last so it stops first: /readyz fails at once and
 			// the others keep serving through the drain window.

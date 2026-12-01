@@ -9,9 +9,14 @@
 // (worker.timeout, or Timeout for one task), and a worker runs up to
 // worker.concurrency tasks at a time.
 //
-// The queue lives in Redis, configured by the redisx options block, and is
-// run by asynq; its types do not appear in this package's API, so the
-// business code does not depend on it.
+// A run whose worker dies (killed, or exiting before Stop put its task back)
+// keeps its task leased until the lease expires; the queue then counts it as
+// a failed attempt: retried when retries are left, dead otherwise. Handlers
+// should be idempotent: a task runs at least once while retries are left.
+//
+// The queue lives in Redis, reached through the program's redisx client,
+// and is run by asynq; its types do not appear in this package's API, so
+// the business code does not depend on it.
 package worker
 
 import (
@@ -49,7 +54,6 @@ type Server struct {
 	opts     Options
 	tracer   *obs.Tracer
 	metrics  *obs.Metrics
-	rdb      interface{ Close() error }
 	srv      *asynq.Server
 	handlers map[string]Handler
 
@@ -59,12 +63,12 @@ type Server struct {
 	closing atomic.Bool   // Stop is putting the tasks still running back in the queue
 }
 
-// NewServer returns a worker configured by opts that takes tasks from the
-// Redis that redis configures, traces each run with tracer and records it
-// into metrics. Its own Redis calls, polling the queue, are not traced.
-func NewServer(opts *Options, redis *redisx.Options, tracer *obs.Tracer, metrics *obs.Metrics) *Server {
-	rdb := redisx.New(redis, noTracer{})
-	s := &Server{opts: *opts, tracer: tracer, metrics: metrics, rdb: rdb, handlers: map[string]Handler{}}
+// NewServer returns a worker configured by opts that takes tasks through
+// rdb, the program's Redis client from redisx.New, which it borrows and does
+// not close; it traces each run with tracer and records it into metrics.
+// Polling the queue carries no trace, so redisx does not trace it.
+func NewServer(opts *Options, rdb *redisx.Client, tracer *obs.Tracer, metrics *obs.Metrics) *Server {
+	s := &Server{opts: *opts, tracer: tracer, metrics: metrics, handlers: map[string]Handler{}}
 	s.srv = asynq.NewServerFromRedisClient(rdb, asynq.Config{
 		Concurrency:    opts.Concurrency,
 		Queues:         map[string]int{queue: 1},
@@ -109,18 +113,12 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop stops taking tasks and waits for the runs in flight to finish. When
-// they do not finish in time, it gives up on them shortly before ctx's
-// deadline (a quarter of the time left, at most a second), leaving that
-// time to put their tasks back in the queue, to run again from the start.
+// Stop stops taking tasks and waits for the runs in flight to finish, until
+// ctx is done. Then it gives up on them: it cancels their contexts and tries
+// to put their tasks back in the queue, to run again from the start; a
+// program that exits at once may not let it, and the queue then takes the
+// tasks back once their lease expires (see the package documentation).
 func (s *Server) Stop(ctx context.Context) error {
-	wait := ctx
-	if deadline, ok := ctx.Deadline(); ok {
-		reserve := min(time.Until(deadline)/4, time.Second)
-		var cancel context.CancelFunc
-		wait, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
-		defer cancel()
-	}
 	// asynq's Stop returns once its polling loop has taken its last task,
 	// within one poll; a run starts only after that task is taken, so wait
 	// for it before counting the runs in flight.
@@ -134,11 +132,11 @@ func (s *Server) Stop(ctx context.Context) error {
 	case <-stopped:
 		select {
 		case <-s.drained():
-		case <-wait.Done():
-			err = fmt.Errorf("tasks still running, put back in the queue: %w", wait.Err())
+		case <-ctx.Done():
+			err = fmt.Errorf("tasks still running, putting them back in the queue: %w", ctx.Err())
 		}
-	case <-wait.Done():
-		err = fmt.Errorf("tasks still running, put back in the queue: %w", wait.Err())
+	case <-ctx.Done():
+		err = fmt.Errorf("tasks still running, putting them back in the queue: %w", ctx.Err())
 	}
 	// Shutdown puts back in the queue the tasks of the runs still going,
 	// and of any taken in the last poll whose run had not begun, and
@@ -146,7 +144,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.closing.Store(true)
 	s.srv.Shutdown()
 	<-stopped
-	return errors.Join(err, s.rdb.Close())
+	return err
 }
 
 // drained returns a channel closed once no handler runs.
@@ -223,6 +221,8 @@ func (s *Server) run(ctx context.Context, task *asynq.Task) (err error) {
 
 // retryDelay waits worker.retry_delay before the first retry and doubles it
 // for each later one, up to an hour (or retry_delay, when that is longer).
+// The queue truncates the retry time to a whole second, so the delay runs
+// to the whole second after it: the retry never starts early.
 func (s *Server) retryDelay(n int, _ error, _ *asynq.Task) time.Duration {
 	d := s.opts.RetryDelay
 	for range n {
@@ -231,7 +231,9 @@ func (s *Server) retryDelay(n int, _ error, _ *asynq.Task) time.Duration {
 		}
 		d *= 2
 	}
-	return max(min(d, time.Hour), s.opts.RetryDelay)
+	d = max(min(d, time.Hour), s.opts.RetryDelay)
+	now := time.Now()
+	return notBefore(now.Add(d)).Sub(now)
 }
 
 // Retried returns how many times the task whose run ctx belongs to has been
@@ -239,14 +241,6 @@ func (s *Server) retryDelay(n int, _ error, _ *asynq.Task) time.Duration {
 func Retried(ctx context.Context) int {
 	n, _ := asynq.GetRetryCount(ctx)
 	return n
-}
-
-// noTracer starts no span: the worker's polling would otherwise start a
-// trace every second.
-type noTracer struct{}
-
-func (noTracer) StartClientSpan(ctx context.Context, _ string) (context.Context, func(error, map[string]string)) {
-	return ctx, func(error, map[string]string) {}
 }
 
 // asynqLogger hands asynq's log lines to the default slog logger as
