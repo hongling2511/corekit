@@ -42,6 +42,7 @@ type Metrics struct {
 // NewMetrics returns a process's metrics, with no request or task recorded yet.
 func NewMetrics() *Metrics {
 	labels := []string{"method", "route", "status"}
+	taskLabels := []string{"type", "result"}
 	m := &Metrics{
 		reg: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -67,8 +68,6 @@ func NewMetrics() *Metrics {
 		m.requests, m.duration, m.tasks, m.taskDuration)
 	return m
 }
-
-var taskLabels = []string{"type", "result"}
 
 // RecordTask adds one finished run of a task of type taskType, a failure
 // when failed.

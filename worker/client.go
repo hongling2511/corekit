@@ -53,9 +53,14 @@ func Delay(d time.Duration) EnqueueOption {
 }
 
 // Timeout bounds each run of the task by d instead of worker.timeout. Like
-// worker.timeout, it is rounded up to whole seconds.
+// worker.timeout, it is rounded up to whole seconds; a d that is not
+// positive leaves worker.timeout.
 func Timeout(d time.Duration) EnqueueOption {
-	return func(o *enqueueOptions) { o.timeout = d }
+	return func(o *enqueueOptions) {
+		if d > 0 {
+			o.timeout = d
+		}
+	}
 }
 
 // Enqueue queues a task of type taskType with payload and returns its ID.
@@ -98,7 +103,8 @@ type DeadTask struct {
 	FailedAt time.Time // when its last run failed
 }
 
-// DeadTasks returns up to limit dead tasks, the most recent failure first.
+// DeadTasks returns up to limit (at least 1) dead tasks, the most recent
+// failure first.
 func (c *Client) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	type result struct {
 		infos []*asynq.TaskInfo
@@ -108,7 +114,7 @@ func (c *Client) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	// when ctx ends first.
 	done := make(chan result, 1)
 	go func() {
-		infos, err := c.inspector.ListArchivedTasks(queue, asynq.PageSize(limit))
+		infos, err := c.inspector.ListArchivedTasks(queue, asynq.PageSize(max(limit, 1)))
 		done <- result{infos, err}
 	}()
 	var r result

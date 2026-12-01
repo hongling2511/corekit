@@ -119,7 +119,7 @@ func serveCommand(opts *Options) app.Command {
 			users := &userHandler{svc: userSvc}
 			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
 			var tasks *taskHandler
-			if cache != nil {
+			if opts.Redis.Addr != "" {
 				queue := worker.NewClient(&opts.Worker, &opts.Redis, tracer)
 				defer func() { _ = queue.Close(context.WithoutCancel(ctx)) }()
 				tasks = &taskHandler{users: userSvc, queue: queue}

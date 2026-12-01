@@ -25,6 +25,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -55,6 +56,7 @@ type Server struct {
 	mu      sync.Mutex
 	running int           // handlers running
 	idle    chan struct{} // closed when running drops to 0, while Stop waits for that
+	closing atomic.Bool   // Stop is putting the tasks still running back in the queue
 }
 
 // NewServer returns a worker configured by opts that takes tasks from the
@@ -112,9 +114,6 @@ func (s *Server) Start(ctx context.Context) error {
 // deadline (a quarter of the time left, at most a second), leaving that
 // time to put their tasks back in the queue, to run again from the start.
 func (s *Server) Stop(ctx context.Context) error {
-	// asynq's Stop returns once its polling loop wakes up; the runs in
-	// flight are waited for meanwhile.
-	go s.srv.Stop()
 	wait := ctx
 	if deadline, ok := ctx.Deadline(); ok {
 		reserve := min(time.Until(deadline)/4, time.Second)
@@ -122,13 +121,31 @@ func (s *Server) Stop(ctx context.Context) error {
 		wait, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
 		defer cancel()
 	}
+	// asynq's Stop returns once its polling loop has taken its last task,
+	// within one poll; a run starts only after that task is taken, so wait
+	// for it before counting the runs in flight.
+	stopped := make(chan struct{})
+	go func() {
+		s.srv.Stop()
+		close(stopped)
+	}()
 	var err error
 	select {
-	case <-s.drained():
+	case <-stopped:
+		select {
+		case <-s.drained():
+		case <-wait.Done():
+			err = fmt.Errorf("tasks still running, put back in the queue: %w", wait.Err())
+		}
 	case <-wait.Done():
 		err = fmt.Errorf("tasks still running, put back in the queue: %w", wait.Err())
 	}
+	// Shutdown puts back in the queue the tasks of the runs still going,
+	// and of any taken in the last poll whose run had not begun, and
+	// cancels their contexts.
+	s.closing.Store(true)
 	s.srv.Shutdown()
+	<-stopped
 	return errors.Join(err, s.rdb.Close())
 }
 
@@ -185,6 +202,11 @@ func (s *Server) run(ctx context.Context, task *asynq.Task) (err error) {
 			err = fmt.Errorf("task panicked: %v", v)
 		}
 		d := time.Since(began)
+		if err != nil && s.closing.Load() && errors.Is(ctx.Err(), context.Canceled) {
+			// Stop gave up on the run and put the task back: not a failure.
+			slog.WarnContext(ctx, "task put back in the queue", append(attrs, "duration", d)...)
+			return
+		}
 		s.metrics.RecordTask(ctx, task.Type(), err != nil, d)
 		if err != nil {
 			slog.ErrorContext(ctx, "task failed", append(attrs, "duration", d, "error", err.Error(), "dead", retried >= maxRetry)...)
