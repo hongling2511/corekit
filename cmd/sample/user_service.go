@@ -27,14 +27,10 @@ type transactor interface {
 // maxPasswordBytes is the longest password bcrypt takes.
 const maxPasswordBytes = 72
 
-// dummyPasswordHash is compared against when a user has no password hash.
-var dummyPasswordHash = func() string {
-	h, err := bcrypt.GenerateFromPassword([]byte("no password"), bcrypt.DefaultCost)
-	if err != nil {
-		panic(err)
-	}
-	return string(h)
-}()
+// dummyPasswordHash is compared against when a user has no password hash:
+// a bcrypt hash, at the default cost, of a password no request is checked
+// against with success. A constant, so starting the process hashes nothing.
+const dummyPasswordHash = "$2a$10$CXITRhs0u.ZhQE8Zec0Rq.K6B9vr4wWpV1XSLoXbcr0u4coXYfjXu"
 
 // initialSecretName names the secret every new user starts with.
 const initialSecretName = "default"
