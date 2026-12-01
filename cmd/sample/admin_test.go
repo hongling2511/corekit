@@ -16,19 +16,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// listening returns the address the server that logs msg listens on, from
-// the lines seen so far or the ones to come.
+// listening returns the address the server that logs msg listens on. The
+// two ports log in no set order; WaitFor finds a line already read.
 func (s *serving) listening(t *testing.T, msg string) string {
 	t.Helper()
-	l, ok := logLine{}, false
-	for _, seen := range s.seen() {
-		if seen.Msg == msg {
-			l, ok = seen, true
-		}
-	}
-	if !ok {
-		l = s.waitFor(t, msg, "")
-	}
+	l := s.waitFor(t, msg, "")
 	var f struct {
 		Addr string `json:"addr"`
 	}

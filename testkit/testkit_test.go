@@ -3,9 +3,12 @@ package testkit_test
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,4 +226,53 @@ func TestNewDatabaseFailsWithADoneContext(t *testing.T) {
 	cancel()
 
 	assert.True(t, record(t, func(tb testing.TB) { m.NewDatabase(ctx, tb) }))
+}
+
+func TestWaitForMatchesALineReadByAnEarlierWait(t *testing.T) {
+	// The program exits once it has written both lines: a wait that only
+	// looked at new lines would fail at once, not at a timeout.
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'first\\nsecond\\n'")
+	is := func(raw string) func(testkit.Line) bool { return func(l testkit.Line) bool { return l.Raw == raw } }
+
+	second := p.WaitFor(t.Context(), t, is("second")) // reads "first" on the way
+	var first testkit.Line
+	failed := record(t, func(tb testing.TB) { first = p.WaitFor(t.Context(), tb, is("first")) })
+
+	assert.Equal(t, "second", second.Raw)
+	assert.False(t, failed)
+	assert.Equal(t, "first", first.Raw)
+}
+
+func TestWaitForReturnsEachLineOnce(t *testing.T) {
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'x 1\\nx 2\\n'")
+	isX := func(l testkit.Line) bool { return strings.HasPrefix(l.Raw, "x ") }
+
+	first := p.WaitFor(t.Context(), t, isX)
+	second := p.WaitFor(t.Context(), t, isX)
+	failed := record(t, func(tb testing.TB) { p.WaitFor(t.Context(), tb, isX) })
+
+	assert.Equal(t, "x 1", first.Raw)
+	assert.Equal(t, "x 2", second.Raw)
+	assert.True(t, failed, "no third line: the process exited first")
+	assert.Equal(t, []string{"x 1", "x 2"}, []string{p.Seen()[0].Raw, p.Seen()[1].Raw})
+}
+
+func TestBinariesBuildsOnceAndRemovesTheBinaryOnClose(t *testing.T) {
+	var b testkit.Binaries
+
+	binary := b.Build(t.Context(), t, "./testdata/racy")
+	again := b.Build(t.Context(), t, "./testdata/racy")
+	r := testkit.Run(t.Context(), t, binary, nil)
+
+	assert.Equal(t, binary, again, "built once")
+	assert.Contains(t, r.Stdout, "done")
+	if raceEnabled { // the program under test is checked for races as the test is
+		assert.Equal(t, 66, r.Code, r.Stderr)
+		assert.Contains(t, r.Stderr, "WARNING: DATA RACE")
+	} else {
+		assert.Equal(t, 0, r.Code, r.Stderr)
+	}
+	require.NoError(t, b.Close())
+	_, err := os.Stat(binary)
+	assert.ErrorIs(t, err, fs.ErrNotExist, "removed on Close")
 }

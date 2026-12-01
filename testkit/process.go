@@ -90,6 +90,7 @@ type Process struct {
 	waited chan error // the result of cmd.Wait, once stdout is closed
 	stderr *lockedBuffer
 	seen   []Line
+	given  []bool // whether WaitFor has returned seen[i]
 }
 
 // Start starts binary as Run does, without waiting for it. The process is
@@ -133,11 +134,19 @@ func Start(ctx context.Context, t testing.TB, binary string, env []string, args 
 	return p
 }
 
-// WaitFor reads stdout lines until one matches and returns it. It fails t
-// when the process exits first, or no line matches within WaitTimeout or
-// before ctx is done.
+// WaitFor returns the first line that matches among those read so far and
+// not yet returned by WaitFor, else reads stdout lines until one matches.
+// Waits for several lines thus succeed in any order, and each line is
+// returned at most once. It fails t when the process exits first, or no line
+// matches within WaitTimeout or before ctx is done.
 func (p *Process) WaitFor(ctx context.Context, t testing.TB, match func(Line) bool) Line {
 	t.Helper()
+	for i, l := range p.seen {
+		if !p.given[i] && match(l) {
+			p.given[i] = true
+			return l
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, WaitTimeout)
 	defer cancel()
 	for {
@@ -146,14 +155,21 @@ func (p *Process) WaitFor(ctx context.Context, t testing.TB, match func(Line) bo
 			if !ok {
 				t.Fatalf("the process exited before writing the line waited for; stderr: %s", p.stderr)
 			}
-			p.seen = append(p.seen, l)
+			p.see(l)
 			if match(l) {
+				p.given[len(p.given)-1] = true
 				return l
 			}
 		case <-ctx.Done():
 			t.Fatalf("the process did not write the line waited for: %v", ctx.Err())
 		}
 	}
+}
+
+// see records l as read.
+func (p *Process) see(l Line) {
+	p.seen = append(p.seen, l)
+	p.given = append(p.given, false)
 }
 
 // Seen returns the stdout lines read so far by WaitFor and Exit.
@@ -184,7 +200,7 @@ func (p *Process) Exit(ctx context.Context, t testing.TB) int {
 				lines = nil
 				break
 			}
-			p.seen = append(p.seen, l)
+			p.see(l)
 		case <-ctx.Done():
 			t.Fatalf("the process did not exit: %v", ctx.Err())
 		}
