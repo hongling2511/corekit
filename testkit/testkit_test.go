@@ -3,9 +3,16 @@ package testkit_test
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,4 +230,188 @@ func TestNewDatabaseFailsWithADoneContext(t *testing.T) {
 	cancel()
 
 	assert.True(t, record(t, func(tb testing.TB) { m.NewDatabase(ctx, tb) }))
+}
+
+func TestWaitForMatchesALineReadByAnEarlierWait(t *testing.T) {
+	// The program exits once it has written both lines: a wait that only
+	// looked at new lines would fail at once, not at a timeout.
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'first\\nsecond\\n'")
+	is := func(raw string) func(testkit.Line) bool { return func(l testkit.Line) bool { return l.Raw == raw } }
+
+	second := p.WaitFor(t.Context(), t, is("second")) // reads "first" on the way
+	var first testkit.Line
+	failed := record(t, func(tb testing.TB) { first = p.WaitFor(t.Context(), tb, is("first")) })
+
+	assert.Equal(t, "second", second.Raw)
+	assert.False(t, failed)
+	assert.Equal(t, "first", first.Raw)
+}
+
+func TestWaitForReturnsEachLineOnce(t *testing.T) {
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'x 1\\nx 2\\n'")
+	isX := func(l testkit.Line) bool { return strings.HasPrefix(l.Raw, "x ") }
+
+	first := p.WaitFor(t.Context(), t, isX)
+	second := p.WaitFor(t.Context(), t, isX)
+	failed := record(t, func(tb testing.TB) { p.WaitFor(t.Context(), tb, isX) })
+
+	assert.Equal(t, "x 1", first.Raw)
+	assert.Equal(t, "x 2", second.Raw)
+	assert.True(t, failed, "no third line: the process exited first")
+	assert.Equal(t, []string{"x 1", "x 2"}, []string{p.Seen()[0].Raw, p.Seen()[1].Raw})
+}
+
+func TestBinariesBuildsOnceAndRemovesTheBinaryOnClose(t *testing.T) {
+	var b testkit.Binaries
+
+	binary := b.Build(t.Context(), t, "./testdata/racy")
+	again := b.Build(t.Context(), t, "./testdata/racy")
+	r := testkit.Run(t.Context(), t, binary, nil)
+
+	assert.Equal(t, binary, again, "built once")
+	assert.Contains(t, r.Stdout, "done")
+	if raceEnabled { // the program under test is checked for races as the test is
+		assert.Equal(t, 66, r.Code, r.Stderr)
+		assert.Contains(t, r.Stderr, "WARNING: DATA RACE")
+	} else {
+		assert.Equal(t, 0, r.Code, r.Stderr)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, b.Close(cancelled), context.Canceled)
+	_, err := os.Stat(binary)
+	require.NoError(t, err, "a done context removes nothing")
+	require.NoError(t, b.Close(t.Context()))
+	_, err = os.Stat(binary)
+	assert.ErrorIs(t, err, fs.ErrNotExist, "removed on Close")
+}
+
+func TestACancelledWaitForLeavesALineReadForTheNextWait(t *testing.T) {
+	p := testkit.Start(t.Context(), t, "/bin/sh", nil, "-c", "printf 'first\\nsecond\\n'")
+	is := func(raw string) func(testkit.Line) bool { return func(l testkit.Line) bool { return l.Raw == raw } }
+	p.WaitFor(t.Context(), t, is("second")) // reads "first" on the way
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	failed := record(t, func(tb testing.TB) { p.WaitFor(cancelled, tb, is("first")) })
+	first := p.WaitFor(t.Context(), t, is("first"))
+
+	assert.True(t, failed, "a done context fails the wait")
+	assert.Equal(t, "first", first.Raw, "the line is still there")
+}
+
+func TestAFileAddedToTheProgramRunsTheTestAgain(t *testing.T) {
+	main := "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n"
+
+	stale, fresh := changeProgram(t, map[string]string{"main.go": main}, "ok\n",
+		"extra.go", "package main\n\nimport \"fmt\"\n\nfunc init() { fmt.Println(\"added\") }\n")
+
+	assert.Equal(t, fresh, stale)
+	assert.Contains(t, fresh, `stdout "added\nok\n"`)
+}
+
+func TestADirectoryAddedToAnEmbeddedTreeRunsTheTestAgain(t *testing.T) {
+	main := `package main
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+)
+
+//go:embed assets
+var assets embed.FS
+
+func main() {
+	pages, _ := fs.Glob(assets, "assets/locales/*/page")
+	fmt.Println(len(pages))
+}
+`
+
+	stale, fresh := changeProgram(t, map[string]string{"main.go": main, "assets/locales/en/page": "en"}, "1\n",
+		"assets/locales/fr/page", "fr")
+
+	assert.Equal(t, fresh, stale)
+	assert.Contains(t, fresh, `stdout "2\n"`)
+}
+
+// changeProgram writes a module whose test builds ./program (files) with
+// Binaries and checks it prints want, runs go test until the result is
+// cached, adds the file name to the program and returns what go test then
+// reports, and what it reports with the cache off ("(cached)" and timings
+// left out).
+func changeProgram(t *testing.T, program map[string]string, want, name, body string) (stale, fresh string) {
+	t.Helper()
+	root, err := filepath.Abs("..")
+	require.NoError(t, err)
+	sum, err := os.ReadFile(filepath.Join(root, "go.sum"))
+	require.NoError(t, err)
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	require.NoError(t, err)
+	// The probe module requires what corekit requires, so its go.mod is
+	// complete as written: go neither rewrites it nor downloads anything.
+	_, requires, ok := strings.Cut(string(mod), "\n")
+	require.True(t, ok)
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module probe\n" + requires + "\nrequire github.com/hongling2511/corekit v0.0.0\n\n" +
+			"replace github.com/hongling2511/corekit => " + strconv.Quote(root) + "\n",
+		"go.sum": string(sum),
+		"probe_test.go": `package probe
+
+import (
+	"context"
+	"testing"
+
+	"github.com/hongling2511/corekit/testkit"
+)
+
+func TestProgram(t *testing.T) {
+	var b testkit.Binaries
+	defer func() { _ = b.Close(context.Background()) }()
+	if r := testkit.Run(t.Context(), t, b.Build(t.Context(), t, "./program"), nil); r.Stdout != ` + strconv.Quote(want) + ` {
+		t.Fatalf("stdout %q", r.Stdout)
+	}
+}
+`,
+	}
+	for name, body := range program {
+		files[filepath.Join("program", name)] = body
+	}
+	write := func(name, body string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644))
+	}
+	for name, body := range files {
+		write(name, body)
+	}
+	// go test does not cache a result that read a file changed in the last
+	// few seconds, so the files are made to look older.
+	old := time.Now().Add(-time.Hour) // one time: go test keys a file by its time
+	goTest := func(args ...string) string {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chtimes(path, old, old)
+		}))
+		cmd := exec.CommandContext(t.Context(), "go", append([]string{"test"}, append(args, ".")...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+
+	first, second := goTest(), goTest()
+	require.Contains(t, first, "ok ", first)
+	require.Contains(t, second, "(cached)", "the go test cache works for this module")
+	write(filepath.Join("program", name), body)
+	stale = goTest()
+	assert.NotContains(t, stale, "(cached)", "the change runs the test again")
+	return outcome(stale), outcome(goTest("-count=1"))
+}
+
+// outcome returns go test output without timings or "(cached)".
+func outcome(out string) string {
+	return regexp.MustCompile(`\t\(cached\)|\t[0-9.]+s| \([0-9.]+s\)`).ReplaceAllString(out, "")
 }

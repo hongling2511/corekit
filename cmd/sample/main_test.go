@@ -3,13 +3,11 @@ package main_test
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,65 +17,25 @@ import (
 	"github.com/hongling2511/corekit/testkit"
 )
 
-var (
-	buildOnce sync.Once
-	binary    string
-	buildErr  error
-)
+var binaries testkit.Binaries
 
-// sampleBinary builds the sample once with a plain `go build` (no -ldflags),
-// so the tests exercise exactly what an operator would run. It runs inside
-// the tests rather than TestMain because go test records the files a test
-// opens (to invalidate its cache) only once the tests have started.
+// sampleBinary builds the sample once with go build, without -ldflags (and
+// with -race when the tests run with it), so the tests exercise what an
+// operator would run.
 func sampleBinary(t *testing.T) string {
 	t.Helper()
-	buildOnce.Do(func() {
-		if buildErr = touchModuleSources("../.."); buildErr != nil {
-			return
-		}
-		binary = filepath.Join(tmpDir, "sample")
-		build := exec.Command("go", "build", "-o", binary, ".")
-		build.Stderr = os.Stderr
-		buildErr = build.Run()
-	})
-	require.NoError(t, buildErr, "build the sample")
-	return binary
+	return binaries.Build(t.Context(), t, ".")
 }
 
-var tmpDir string
-
 func TestMain(m *testing.M) {
-	var err error
-	if tmpDir, err = os.MkdirTemp("", "corekit-sample-"); err != nil {
-		panic(err)
-	}
 	code := m.Run()
 	for _, d := range drivers {
 		if d.server != nil {
 			_ = d.server.Terminate(context.Background())
 		}
 	}
-	_ = os.RemoveAll(tmpDir)
+	_ = binaries.Close(context.Background())
 	os.Exit(code)
-}
-
-// touchModuleSources reads every Go source, embedded SQL migration and go.mod/go.sum file of the
-// module at root. go test caches results by the files a test opens, and the
-// sample is built in a subprocess, so this makes library changes invalidate
-// the cached result.
-func touchModuleSources(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "bin") {
-			return filepath.SkipDir
-		}
-		if !d.IsDir() && (strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".sql") || d.Name() == "go.mod" || d.Name() == "go.sum") {
-			_, err = os.ReadFile(path)
-		}
-		return err
-	})
 }
 
 type result struct {
