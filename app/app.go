@@ -41,6 +41,11 @@ type Command struct {
 	Name  string
 	Short string
 	Run   func(ctx context.Context) error
+	// Validate, when set, checks what this subcommand alone needs of the
+	// loaded options, such as a value the others may leave empty. It runs
+	// right after the options object's own validation, before logging starts,
+	// and an error fails start-up like an invalid configuration.
+	Validate func() error
 }
 
 // App is a command-line program assembled from a name, an options object and
@@ -81,6 +86,7 @@ func (a *App) rootCommand() (*cobra.Command, error) {
 		return nil, err
 	}
 
+	validate := map[*cobra.Command]func() error{} // the subcommands' own Validate
 	root := &cobra.Command{
 		Use:           a.name,
 		SilenceErrors: true,
@@ -88,7 +94,7 @@ func (a *App) rootCommand() (*cobra.Command, error) {
 		// Only the built-in and declared subcommands; no shell completion command.
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return a.start(cmd.Context(), cmd, configFile, optionFlags)
+			return a.start(cmd.Context(), cmd, configFile, optionFlags, validate[cmd])
 		},
 	}
 	root.PersistentFlags().StringVarP(&configFile, "config", "c", "", "configuration file (yaml, json or toml)")
@@ -121,16 +127,26 @@ func (a *App) rootCommand() (*cobra.Command, error) {
 		},
 	)
 	for _, c := range a.commands {
-		root.AddCommand(cobraCommand(c))
+		cmd := cobraCommand(c)
+		if c.Validate != nil {
+			validate[cmd] = c.Validate
+		}
+		root.AddCommand(cmd)
 	}
 	return root, nil
 }
 
 // start runs the pipeline steps between flag parsing and the subcommand.
-func (a *App) start(ctx context.Context, cmd *cobra.Command, configFile string, optionFlags *pflag.FlagSet) error {
+// validate is the subcommand's own Validate, if any.
+func (a *App) start(ctx context.Context, cmd *cobra.Command, configFile string, optionFlags *pflag.FlagSet, validate func() error) error {
 	src := config.Source{File: configFile, EnvPrefix: envPrefix(a.name), Flags: optionFlags}
 	if err := config.Load(ctx, a.opts, src); err != nil {
 		return err
+	}
+	if validate != nil {
+		if err := validate(); err != nil {
+			return fmt.Errorf("invalid config: %w", err)
+		}
 	}
 	logOpts := *log.NewOptions()
 	if l, ok := a.opts.(Logging); ok {

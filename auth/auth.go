@@ -46,14 +46,21 @@ func IdentityFrom(ctx context.Context) (Identity, bool) {
 }
 
 // Authenticate authenticates r with s and returns ctx carrying the identity
-// (see WithIdentity).
+// (see WithIdentity). What s logs while it works (a password lookup, say) is
+// held until the outcome is known (see log.Hold): it then carries the
+// identity when s accepts r, and no user when it does not, never a name
+// the request merely claims.
 func Authenticate(ctx context.Context, r *http.Request, s Strategy) (context.Context, error) {
-	id, err := s.Authenticate(ctx, r)
+	held, release := log.Hold(ctx)
+	out := ctx
+	defer func() { release(out) }()
+	id, err := s.Authenticate(held, r)
 	if err != nil {
 		return ctx, err
 	}
 	if id.UserID == "" {
 		return ctx, errx.ErrUnauthenticated.Wrap(nil, "strategy returned no user ID")
 	}
-	return WithIdentity(ctx, id), nil
+	out = WithIdentity(ctx, id)
+	return out, nil
 }

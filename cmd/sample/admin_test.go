@@ -120,7 +120,7 @@ func TestAHangingCheckFailsReadinessWithinTheTimeout(t *testing.T) {
 }
 
 func TestInvalidDemoChecksAreRejected(t *testing.T) {
-	r := run(t, []string{"SAMPLE_DEMO_CHECKS=db:maybe"}, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0")
+	r := run(t, []string{"SAMPLE_DEMO_CHECKS=db:maybe"}, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--auth.jwt.key="+testJWTKey)
 
 	assert.NotEqual(t, 0, r.code)
 	assert.Contains(t, r.stderr, "SAMPLE_DEMO_CHECKS")

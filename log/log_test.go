@@ -127,3 +127,21 @@ func TestTraceIDReadsWhatWithTraceIDStored(t *testing.T) {
 	assert.Empty(t, log.TraceID(context.Background()))
 	assert.Equal(t, "t-1", log.TraceID(log.WithTraceID(context.Background(), "t-1")))
 }
+
+func TestHoldWritesRecordsOnReleaseWithTheContextGiven(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(log.NewContextHandler(slog.NewJSONHandler(&buf, nil)))
+	ctx := log.WithTraceID(context.Background(), "t-1")
+
+	held, release := log.Hold(ctx)
+	logger.InfoContext(held, "while held")
+	assert.Empty(t, buf.String(), "held")
+
+	release(log.WithUserID(ctx, "u-7"))
+	assert.Contains(t, buf.String(), `"msg":"while held","trace_id":"t-1","user_id":"u-7"`)
+
+	buf.Reset()
+	logger.InfoContext(held, "after release")
+	assert.Contains(t, buf.String(), `"msg":"after release","trace_id":"t-1"`, "written at once")
+	assert.NotContains(t, buf.String(), "user_id")
+}

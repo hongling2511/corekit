@@ -30,7 +30,7 @@ func (b basic) Authenticate(ctx context.Context, r *http.Request) (Identity, err
 // NewAuto returns a strategy that hands each request to the strategy of its
 // Authorization scheme (such as "Basic" or "Bearer"; matched in any case).
 // A request without the header, or with a scheme byScheme lacks, is
-// errx.ErrUnauthenticated.
+// errx.ErrUnauthenticated. Its errors never carry the request's values.
 func NewAuto(byScheme map[string]Strategy) Strategy {
 	a := auto{}
 	for scheme, s := range byScheme {
@@ -48,7 +48,8 @@ func (a auto) Authenticate(ctx context.Context, r *http.Request) (Identity, erro
 	}
 	s, ok := a[strings.ToLower(scheme)]
 	if !ok {
-		return Identity{}, errx.ErrUnauthenticated.Wrap(nil, "unsupported Authorization scheme "+scheme)
+		// Not the scheme itself: a token sent without one would reach the log.
+		return Identity{}, errx.ErrUnauthenticated.Wrap(nil, "unsupported Authorization scheme")
 	}
 	return s.Authenticate(ctx, r)
 }

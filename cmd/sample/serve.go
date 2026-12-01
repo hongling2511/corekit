@@ -77,6 +77,12 @@ func serveCommand(opts *Options) app.Command {
 	return app.Command{
 		Name:  "serve",
 		Short: "Run the service until SIGINT or SIGTERM",
+		Validate: func() error {
+			if opts.Auth.JWT.Key == "" {
+				return errors.New("auth.jwt.key: must be set to serve; the login route issues tokens with it")
+			}
+			return nil
+		},
 		Run: func(ctx context.Context) error {
 			second, err := demoPlaceholder("second")
 			if err != nil {
@@ -122,7 +128,7 @@ func serveCommand(opts *Options) app.Command {
 			}
 			opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
 				return auth.Authenticate(ctx, r, strategy)
-			}, publicRoutes...)
+			}, "/login", "/refresh") // the routes that hand out tokens stay open
 			optional, err := opts.middlewares.Build(httpx.Fail)
 			if err != nil {
 				return err

@@ -30,9 +30,9 @@ type token struct {
 // both base URLs and the second process.
 func startAuth(t *testing.T, args ...string) (s *serving, open, base string) {
 	t.Helper()
-	dsn := "--db.dsn=" + migratedDatabase(t)
-	_, open = startHTTP(t, nil, dsn)
-	s, base = startHTTP(t, nil, append([]string{dsn, "--middleware.enabled=auth"}, args...)...)
+	dsn := migratedDatabase(t)
+	_, open = startHTTPOn(t, dsn, nil)
+	s, base = startHTTPOn(t, dsn, nil, append([]string{"--middleware.enabled=auth"}, args...)...)
 	return s, open, base
 }
 
@@ -236,28 +236,63 @@ func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
 	ada := createUser(t, open, "ada", "correct horse")
 	tok := login(t, base, ada.ID, "correct horse")
 
-	r := request(t, http.MethodGet, base+"/me", "", bearer(tok)...)
-	require.Equal(t, http.StatusOK, r.Status, r.Raw)
+	// Basic checks the password with a query of its own, before the user is known.
+	for scheme, header := range map[string][]string{"bearer": bearer(tok), "basic": basicAuth(ada.ID, "correct horse")} {
+		t.Run(scheme, func(t *testing.T) {
+			r := request(t, http.MethodGet, base+"/me", "", header...)
+			require.Equal(t, http.StatusOK, r.Status, r.Raw)
 
-	lines := requestLogs(t, s, r.Body.TraceID)
-	var msgs []string
-	for _, l := range lines {
-		var f struct {
-			UserID string `json:"user_id"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(l.raw), &f))
-		assert.Equal(t, ada.ID, f.UserID, l.raw)
-		msgs = append(msgs, l.Msg)
+			var msgs []string
+			for _, l := range requestLogs(t, s, r.Body.TraceID) {
+				assert.Equal(t, ada.ID, userIDOf(t, l), l.raw)
+				msgs = append(msgs, l.Msg)
+			}
+			assert.Contains(t, msgs, "sql", "the service's store call")
+			assert.Contains(t, msgs, "http request", "the access log")
+		})
 	}
-	assert.Contains(t, msgs, "sql", "the service's store call")
-	assert.Contains(t, msgs, "http request", "the access log")
+	t.Run("failed basic names no user", func(t *testing.T) {
+		r := request(t, http.MethodGet, base+"/me", "", basicAuth(ada.ID, "wrong")...)
+		assertUnauthenticated(t, r)
+
+		var msgs []string
+		for _, l := range requestLogs(t, s, r.Body.TraceID) {
+			assert.Empty(t, userIDOf(t, l), "an unverified user is not logged as the user: %s", l.raw)
+			msgs = append(msgs, l.Msg)
+		}
+		assert.Contains(t, msgs, "sql", "the password check's query is still logged")
+	})
+}
+
+// userIDOf returns the user_id of the log line l.
+func userIDOf(t *testing.T, l logLine) string {
+	t.Helper()
+	var f struct {
+		UserID string `json:"user_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(l.raw), &f))
+	return f.UserID
+}
+
+func TestRequestCredentialsNeverReachTheLog(t *testing.T) {
+	s, _, base := startAuth(t)
+	const marker = "SeCrEtMaRkEr0123456789" // a token sent without its scheme, or a scheme that is one
+	for _, value := range []string{marker, marker + " rest", "Bearer"} {
+		r := request(t, http.MethodGet, base+"/me", "", "Authorization", value)
+		assertUnauthenticated(t, r)
+		requestLogs(t, s, r.Body.TraceID)
+	}
+
+	for _, l := range s.seen() {
+		assert.NotContains(t, l.raw, marker)
+	}
 }
 
 func TestPasswordsAreStoredOnlyAsHashes(t *testing.T) {
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		dsn := d.migratedDatabase(t)
-		_, open := startHTTP(t, nil, d.args(dsn)...)
-		_, base := startHTTP(t, nil, append(d.args(dsn), "--middleware.enabled=auth")...)
+		_, open := startHTTPOn(t, dsn, nil, d.args(dsn)...)
+		_, base := startHTTPOn(t, dsn, nil, append(d.args(dsn), "--middleware.enabled=auth")...)
 		const password = "correct horse"
 		ada := createUser(t, open, "ada", password)
 
@@ -293,7 +328,11 @@ func TestJWTKeyIsASecretAndChecked(t *testing.T) {
 		r := run(t, nil, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn="+migratedDatabase(t))
 
 		assert.NotEqual(t, 0, r.code)
-		assert.Contains(t, r.stderr, "auth.jwt.key: must be set")
+		assert.Contains(t, r.stderr, "invalid config: auth.jwt.key: must be set")
+		assert.Empty(t, r.stdout, "rejected before logging starts and before the database is opened")
+		for _, command := range [][]string{{"version"}, {"config", "print"}} {
+			assert.Equal(t, 0, run(t, nil, command...).code, "only serve needs the key")
+		}
 	})
 	for _, tt := range []struct{ arg, want string }{
 		{"--auth.jwt.ttl=0s", "auth.jwt.ttl"},

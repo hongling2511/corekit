@@ -9,10 +9,6 @@ import (
 	"github.com/hongling2511/corekit/httpx"
 )
 
-// publicRoutes are the routes the auth middleware lets through: those that
-// hand out tokens.
-var publicRoutes = []string{"/login", "/refresh"}
-
 // authHandler exchanges a user's ID and password for a token, and a token
 // for a fresh one.
 type authHandler struct {
