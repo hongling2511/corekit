@@ -38,9 +38,10 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 // Complete does nothing; the block has no derived fields.
 func (o *Options) Complete() error { return nil }
 
-// Validate reports every invalid value, naming its key, and, once a
-// registry is made for the block, every enabled name it does not hold (see
-// Registry.Validate).
+// Validate reports every invalid value, naming its key, and every enabled
+// name the block's registry does not hold (see Registry.Validate). Enabled
+// names are an error when no registry was made for this block, or when the
+// block is a copy of the one the registry was made for.
 func (o *Options) Validate() error {
 	var errs []error
 	seen := map[string]bool{}
@@ -56,7 +57,13 @@ func (o *Options) Validate() error {
 	errs = append(errs, o.CORS.validate()...)
 	errs = append(errs, o.Timeout.validate()...)
 	errs = append(errs, o.RateLimit.validate()...)
-	if o.registry != nil {
+	switch {
+	case len(o.Enabled) == 0:
+	case o.registry == nil:
+		errs = append(errs, errors.New("middleware.enabled: no middleware registry checks the names; make one with middleware.NewRegistry on this block before the configuration loads"))
+	case o.registry.opts != o:
+		errs = append(errs, errors.New("middleware.enabled: the middleware registry was made for another copy of this block; make it with middleware.NewRegistry on the block the options object holds"))
+	default:
 		errs = append(errs, o.registry.Validate())
 	}
 	return errors.Join(errs...)
@@ -77,9 +84,8 @@ type Registry struct {
 // NewRegistry returns a registry for opts holding the built-in optional
 // middlewares, and makes opts.Validate check the enabled names against it.
 // Register adds the program's own. Make it on the block the options object
-// holds, before the configuration loads, and do not copy that block
-// afterwards: the registry reads the Enabled list of the block it was made
-// for, and only the latest registry made for a block is checked.
+// holds, before the configuration loads; only the latest registry made for
+// a block is checked.
 func NewRegistry(opts *Options) *Registry {
 	r := &Registry{opts: opts, factories: map[string]Factory{}}
 	opts.registry = r

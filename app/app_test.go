@@ -172,3 +172,19 @@ func TestPipelineDrivesBlocksTheOptionsObjectDoesNotForward(t *testing.T) {
 		})
 	}
 }
+
+// embeddedLogOptions only embeds the log block, so Go promotes its methods.
+type embeddedLogOptions struct {
+	log.Options
+}
+
+func TestOptionsObjectEmbeddingABlockStarts(t *testing.T) {
+	opts := &embeddedLogOptions{*log.NewOptions()}
+	var code int
+
+	_, stderr := capture(t, func() {
+		code = app.New("test", opts).Run(context.Background(), []string{"version", "--log.output=stderr"})
+	})
+
+	assert.Equal(t, 0, code, stderr)
+}

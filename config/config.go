@@ -39,7 +39,8 @@ type Source struct {
 
 // Load merges the sources into opts (a pointer to a struct), then completes
 // every block of opts (see AddFlags) and opts itself, and then validates
-// them, in the same order; every error of a step is reported. It returns
+// them, in the same order; every error of a step is reported, and one that
+// does not start with its block's key is prefixed with it. It returns
 // ctx's error, without loading, if ctx is already done.
 func Load(ctx context.Context, opts Options, src Source) error {
 	if err := ctx.Err(); err != nil {
