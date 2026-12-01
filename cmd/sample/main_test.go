@@ -32,10 +32,13 @@ func sampleBinary(t *testing.T) string {
 // (sample.DBServers) once they have run.
 //
 // The tests run in parallel (t.Parallel), each on a database and sample
-// process of its own, except those that hold the sample to a time bound
-// (a readiness or request timeout, a drain window, a shutdown deadline):
-// those run alone, before the parallel ones, so load does not break the
-// bound.
+// process of its own, except those that run alone, before the parallel
+// ones:
+//   - those that hold the sample to a time bound (a readiness or request
+//     timeout, a drain window, a shutdown deadline), so load does not
+//     break the bound;
+//   - those that stop a server to simulate an outage, so no container
+//     another test starts meanwhile takes over its freed port.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	for _, s := range sample.DBServers {

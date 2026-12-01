@@ -153,7 +153,6 @@ func TestARestartedSampleReadsNoStaleUserFromTheCache(t *testing.T) {
 }
 
 func TestReadyzFailsOnceRedisStopsWhileLivezStaysUp(t *testing.T) {
-	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	_, _, admin := startBoth(t, nil, "--redis.addr="+srv.Addr())
 
@@ -170,7 +169,6 @@ func TestReadyzFailsOnceRedisStopsWhileLivezStaysUp(t *testing.T) {
 }
 
 func TestRedisClientLogsGoToTheProcessLog(t *testing.T) {
-	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	s, _, admin := startBoth(t, nil, "--redis.addr="+srv.Addr())
 	srv.Stop(t.Context(), t)
@@ -235,7 +233,6 @@ func TestRedisCallsAreSpansInTheRequestTrace(t *testing.T) {
 }
 
 func TestUserReadsFallBackToTheDatabaseWhenRedisIsDown(t *testing.T) {
-	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
 	var ada, got user

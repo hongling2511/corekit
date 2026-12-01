@@ -46,15 +46,11 @@ var (
 	drivers = []*driver{mysqlDriver, postgresDriver}
 )
 
-// forEachDriver runs f as a subtest on each database the sample supports,
-// the subtests in parallel.
+// forEachDriver runs f as a subtest on each database the sample supports.
 func forEachDriver(t *testing.T, f func(t *testing.T, d *driver)) {
 	t.Helper()
 	for _, d := range drivers {
-		t.Run(d.name, func(t *testing.T) {
-			t.Parallel()
-			f(t, d)
-		})
+		t.Run(d.name, func(t *testing.T) { f(t, d) })
 	}
 }
 
@@ -363,7 +359,6 @@ func TestDatabaseErrorsAnswerWithTheDatabaseCodeAndNoSQL(t *testing.T) {
 }
 
 func TestReadyzFailsWhenTheDatabaseStopsWhileLivezStaysUp(t *testing.T) {
-	t.Parallel()
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		// A server of its own, to stop without disturbing the other tests.
 		ctx := context.Background()
