@@ -108,21 +108,24 @@ linters:
           deny:
             - pkg: github.com/hongling2511/corekit/testkit
               desc: testkit is imported only by tests
-        # The sample's service layer reaches users through its store interface, not the database.
+        # The sample's service layer reaches users and secrets through its store interfaces, and
+        # transactions through its transactor interface, not the database.
         sample-service-no-db:
           list-mode: lax
           files:
             - "${config-path}/cmd/sample/user_service.go"
+            - "${config-path}/cmd/sample/secret_service.go"
           deny:
             - pkg: gorm.io/
-              desc: the service layer depends on the userStore interface
+              desc: the service layer depends on the store and transactor interfaces
             - pkg: github.com/hongling2511/corekit/db
-              desc: the service layer depends on the userStore interface
+              desc: the service layer depends on the store and transactor interfaces
         # gin.Context stops at the handler: the sample's service layer knows nothing of HTTP.
         sample-service-no-http:
           list-mode: lax
           files:
             - "${config-path}/cmd/sample/user_service.go"
+            - "${config-path}/cmd/sample/secret_service.go"
           deny:
             - pkg: github.com/gin-gonic/
               desc: the service layer takes context.Context and plain structs

@@ -407,11 +407,11 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 
 func TestSlowQueriesAreMarked(t *testing.T) {
 	for _, tt := range []struct {
-		d    *driver
-		want string // the start of the insert, as logged
+		d                *driver
+		users, secretsIn string // the start of each insert, as logged
 	}{
-		{mysqlDriver, "INSERT INTO `users`"},
-		{postgresDriver, `INSERT INTO \"users\"`},
+		{mysqlDriver, "INSERT INTO `users`", "INSERT INTO `secrets`"},
+		{postgresDriver, `INSERT INTO \"users\"`, `INSERT INTO \"secrets\"`},
 	} {
 		t.Run(tt.d.name, func(t *testing.T) {
 			// Every statement takes longer than a nanosecond: each one is slow.
@@ -425,12 +425,16 @@ func TestSlowQueriesAreMarked(t *testing.T) {
 					slow = append(slow, l)
 				}
 			}
-			require.Len(t, slow, 1, "logged at the default level: info")
-			assert.Contains(t, slow[0].raw, `"level":"WARN"`)
-			assert.Contains(t, slow[0].raw, `"slow":true`)
-			assert.Contains(t, slow[0].raw, `"slow_threshold":"1ns"`)
-			assert.Contains(t, slow[0].raw, tt.want)
-			assert.NotContains(t, slow[0].raw, "ada", "statements are logged without their values")
+			require.Len(t, slow, 2, "the user's and its initial secret's inserts, logged at the default level: info")
+			assert.Contains(t, slow[0].raw, tt.users)
+			assert.Contains(t, slow[1].raw, tt.secretsIn)
+			for _, l := range slow {
+				assert.Contains(t, l.raw, `"level":"WARN"`)
+				assert.Contains(t, l.raw, `"slow":true`)
+				assert.Contains(t, l.raw, `"slow_threshold":"1ns"`)
+				assert.NotContains(t, l.raw, "ada", "statements are logged without their values")
+				assert.NotContains(t, l.raw, "default", "statements are logged without their values")
+			}
 		})
 	}
 }

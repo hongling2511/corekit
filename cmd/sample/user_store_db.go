@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
 )
 
@@ -21,18 +22,20 @@ func (userRow) TableName() string { return "users" }
 
 func (r userRow) user() User { return User{ID: strconv.FormatUint(r.ID, 10), Name: r.Name} }
 
-// userDBStore is the userStore over the database, MySQL or PostgreSQL alike. Database errors come back as
+// userDBStore is the userStore over the database, MySQL or PostgreSQL
+// alike. It runs its statements on the connection tx.Conn gives, in the
+// caller's transaction if there is one. Database errors come back as
 // errx.ErrDatabase wrapping the cause (see dbError): the cause reaches the
 // log, never the response.
 type userDBStore struct {
-	db *gorm.DB
+	tx *db.TxManager
 }
 
-func newUserDBStore(db *gorm.DB) *userDBStore { return &userDBStore{db: db} }
+func newUserDBStore(tx *db.TxManager) *userDBStore { return &userDBStore{tx: tx} }
 
 func (s *userDBStore) List(ctx context.Context) ([]User, error) {
 	var rows []userRow
-	if err := s.db.WithContext(ctx).Order("id").Find(&rows).Error; err != nil {
+	if err := s.tx.Conn(ctx).Order("id").Find(&rows).Error; err != nil {
 		return nil, dbError(ctx, err, "list users")
 	}
 	users := make([]User, len(rows))
@@ -48,7 +51,7 @@ func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
 		return User{}, ErrUserNotFound.Wrap(nil, "user "+id)
 	}
 	var r userRow
-	err := s.db.WithContext(ctx).Take(&r, key).Error
+	err := s.tx.Conn(ctx).Take(&r, key).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return User{}, ErrUserNotFound.Wrap(nil, "user "+id)
 	}
@@ -60,7 +63,7 @@ func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
 
 func (s *userDBStore) Create(ctx context.Context, name string) (User, error) {
 	r := userRow{Name: name}
-	if err := s.db.WithContext(ctx).Create(&r).Error; err != nil {
+	if err := s.tx.Conn(ctx).Create(&r).Error; err != nil {
 		return User{}, dbError(ctx, err, "create user")
 	}
 	return r.user(), nil
@@ -71,8 +74,8 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 	if !ok {
 		return ErrUserNotFound.Wrap(nil, "user "+u.ID)
 	}
-	db := s.db.WithContext(ctx)
-	res := db.Model(&userRow{ID: key}).Update("name", u.Name)
+	conn := s.tx.Conn(ctx)
+	res := conn.Model(&userRow{ID: key}).Update("name", u.Name)
 	if res.Error != nil {
 		return dbError(ctx, res.Error, "update user "+u.ID)
 	}
@@ -81,7 +84,7 @@ func (s *userDBStore) Update(ctx context.Context, u User) error {
 	}
 	// MySQL reports zero rows affected both for a missing row and for an
 	// unchanged one (PostgreSQL counts the unchanged one): tell them apart.
-	err := db.Select("id").Take(&userRow{}, key).Error
+	err := conn.Select("id").Take(&userRow{}, key).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrUserNotFound.Wrap(nil, "user "+u.ID)
 	}
@@ -96,7 +99,7 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	if !ok {
 		return ErrUserNotFound.Wrap(nil, "user "+id)
 	}
-	res := s.db.WithContext(ctx).Delete(&userRow{}, key)
+	res := s.tx.Conn(ctx).Delete(&userRow{}, key)
 	if res.Error != nil {
 		return dbError(ctx, res.Error, "delete user "+id)
 	}
@@ -106,8 +109,8 @@ func (s *userDBStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// parseID turns a user ID into its key. An ID that is not one, or not in
-// the form the store gives out ("01" for "1"), names no user.
+// parseID turns a user or secret ID into its key. An ID that is not one, or not in
+// the form the store gives out ("01" for "1"), names no row.
 func parseID(id string) (uint64, bool) {
 	key, err := strconv.ParseUint(id, 10, 64)
 	return key, err == nil && key > 0 && strconv.FormatUint(key, 10) == id

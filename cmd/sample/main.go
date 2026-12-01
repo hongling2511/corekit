@@ -32,6 +32,9 @@ import (
 // ErrUserNotFound is one of the sample's business error codes (service 11).
 var ErrUserNotFound = errx.Register(110001, http.StatusNotFound, "user not found")
 
+// ErrSecretNotFound is the error of a secret ID that names no secret.
+var ErrSecretNotFound = errx.Register(110002, http.StatusNotFound, "secret not found")
+
 // Options is the sample's options object.
 type Options struct {
 	Log        log.Options         `mapstructure:"log"`

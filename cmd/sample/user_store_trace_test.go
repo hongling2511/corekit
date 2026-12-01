@@ -45,7 +45,7 @@ func TestADatabaseCallOutsideAnySpanIsStillTraced(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Migrate(ctx, g, files))
 
-	_, err = newUserDBStore(g).List(ctx)
+	_, err = newUserDBStore(db.NewTxManager(g)).List(ctx)
 
 	require.NoError(t, err)
 	require.NoError(t, tracer.Stop(ctx))
