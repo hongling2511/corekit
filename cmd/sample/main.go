@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -35,7 +34,8 @@ var ErrUserNotFound = errx.Register(110001, http.StatusNotFound, "user not found
 // ErrSecretNotFound is the error of a secret ID that names no secret.
 var ErrSecretNotFound = errx.Register(110002, http.StatusNotFound, "secret not found")
 
-// Options is the sample's options object.
+// Options is the sample's options object. The start-up pipeline declares,
+// completes and validates its blocks; its own methods cover only the token.
 type Options struct {
 	Log        log.Options         `mapstructure:"log"`
 	Shutdown   app.ShutdownOptions `mapstructure:"shutdown"`
@@ -48,7 +48,7 @@ type Options struct {
 	Token      string              `mapstructure:"token" secret:"true"` // a secret, redacted when printed
 	Labels     map[string]string   `mapstructure:"labels"`              // free-form name/value pairs, set in the config file
 
-	middlewares *middleware.Registry // the optional middlewares; checks middleware.enabled
+	middlewares *middleware.Registry // the optional middlewares; the middleware block checks middleware.enabled against it
 }
 
 func newOptions() *Options {
@@ -68,26 +68,11 @@ func newOptions() *Options {
 }
 
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
-	o.Log.AddFlags(fs)
-	o.Shutdown.AddFlags(fs)
-	o.HTTP.AddFlags(fs)
-	o.Middleware.AddFlags(fs)
-	o.Admin.AddFlags(fs)
-	o.Tracing.AddFlags(fs)
-	o.DB.AddFlags(fs)
-	o.Redis.AddFlags(fs)
 	fs.StringVar(&o.Token, "token", o.Token, "API token")
 }
 
-func (o *Options) Complete() error {
-	return errors.Join(o.Log.Complete(), o.Shutdown.Complete(), o.HTTP.Complete(), o.Middleware.Complete(), o.Admin.Complete(), o.Tracing.Complete(),
-		o.DB.Complete(), o.Redis.Complete())
-}
-
-func (o *Options) Validate() error {
-	return errors.Join(o.Log.Validate(), o.Shutdown.Validate(), o.HTTP.Validate(), o.Middleware.Validate(), o.middlewares.Validate(),
-		o.Admin.Validate(), o.Tracing.Validate(), o.DB.Validate(), o.Redis.Validate())
-}
+func (o *Options) Complete() error { return nil }
+func (o *Options) Validate() error { return nil }
 
 // Logging hands the log options block to the start-up pipeline.
 func (o *Options) Logging() *log.Options { return &o.Log }

@@ -258,6 +258,24 @@ func TestInvalidConfigExitsNonZeroNamingTheKey(t *testing.T) {
 	}
 }
 
+// The options object forwards nothing to its blocks; the start-up pipeline
+// validates each of them.
+func TestEveryOptionsBlockIsValidatedAtStartup(t *testing.T) {
+	for _, arg := range []string{
+		`--log.level=loud`, `--shutdown.timeout=0s`, `--http.addr=`, `--middleware.enabled=,`,
+		`--admin.addr=`, `--tracing.endpoint=ftp://x`, `--db.driver=sqlite`, `--redis.db=-1`,
+	} {
+		t.Run(arg, func(t *testing.T) {
+			r := run(t, nil, "version", arg)
+
+			assert.NotEqual(t, 0, r.code)
+			key, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+			assert.Contains(t, r.stderr, "invalid config: "+key+": ")
+			assert.Empty(t, r.stdout, "the subcommand must not run")
+		})
+	}
+}
+
 func TestCompleteRunsBeforeValidate(t *testing.T) {
 	// log.Options.Complete lower-cases the format; Validate only accepts
 	// lower case, so this passes only if Complete ran first.

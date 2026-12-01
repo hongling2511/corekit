@@ -19,9 +19,11 @@ import (
 	"github.com/spf13/viper"
 )
 
-// Options is an options object: it declares its flags, completes itself
-// (defaults and derived fields) and validates itself. Complete always runs
-// before Validate.
+// Options is an options object or an options block: it declares its flags,
+// completes itself (defaults and derived fields) and validates itself.
+// Complete always runs before Validate. An options object composes blocks as
+// fields (see AddFlags); AddFlags and Load drive the blocks, so the object's
+// own methods handle only its fields outside them.
 type Options interface {
 	AddFlags(fs *pflag.FlagSet)
 	Complete() error
@@ -35,14 +37,20 @@ type Source struct {
 	Flags     *pflag.FlagSet // parsed flags declared by Options.AddFlags; may be nil
 }
 
-// Load merges the sources into opts (a pointer to a struct), then calls
-// opts.Complete and opts.Validate. It returns ctx's error, without loading,
-// if ctx is already done.
+// Load merges the sources into opts (a pointer to a struct), then completes
+// every block of opts (see AddFlags) and opts itself, and then validates
+// them, in the same order; every error of a step is reported, and one that
+// does not start with its block's key is prefixed with it. It rejects, like
+// AddFlags, the blocks it cannot drive. It returns
+// ctx's error, without loading, if ctx is already done.
 func Load(ctx context.Context, opts Options, src Source) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := checkType(reflect.TypeOf(opts)); err != nil {
+		return err
+	}
+	if _, err := plan(opts); err != nil {
 		return err
 	}
 	v := viper.New()
@@ -68,10 +76,19 @@ func Load(ctx context.Context, opts Options, src Source) error {
 	if err := v.Unmarshal(opts); err != nil {
 		return fmt.Errorf("decode config: %w", err)
 	}
-	if err := opts.Complete(); err != nil {
+	// Each phase drives the blocks opts holds at that moment: decoding and
+	// Complete may replace one.
+	blocks, err := plan(opts)
+	if err != nil {
+		return err
+	}
+	if err := complete(blocks); err != nil {
 		return fmt.Errorf("complete config: %w", err)
 	}
-	if err := opts.Validate(); err != nil {
+	if blocks, err = plan(opts); err != nil {
+		return err
+	}
+	if err := validate(blocks); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
 	return nil
