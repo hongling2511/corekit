@@ -103,8 +103,9 @@ func Bind(c *gin.Context, obj any) error {
 // with gin's validation tags. A request with a body whose Content-Type is not
 // application/json (in any case; parameters such as charset are allowed)
 // fails with errx.ErrUnsupportedMediaType, with the type it got as its
-// detail; any other failure, a missing body included, is errx.ErrBind
-// wrapping the cause as with Bind. Either is ready for Fail.
+// detail. A body of unknown length (chunked) counts as a body even if it
+// turns out empty. Any other failure, a body known to be empty included, is
+// errx.ErrBind wrapping the cause as with Bind. Either is ready for Fail.
 func BindJSON(c *gin.Context, obj any) error {
 	if ct := c.ContentType(); c.Request.ContentLength != 0 && !strings.EqualFold(ct, binding.MIMEJSON) {
 		return errx.ErrUnsupportedMediaType.Wrap(nil, fmt.Sprintf("bind request: content type %q is not %s", ct, binding.MIMEJSON))
