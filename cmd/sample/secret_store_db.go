@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -135,4 +136,12 @@ func (s *secretDBStore) Delete(ctx context.Context, id string) error {
 		return ErrSecretNotFound.Wrap(nil, "secret "+id)
 	}
 	return nil
+}
+
+func (s *secretDBStore) DeleteExpired(ctx context.Context, now time.Time) (int64, error) {
+	res := s.tx.Conn(ctx).Where("expires_at <= ?", now).Delete(&secretRow{})
+	if res.Error != nil {
+		return 0, dbError(ctx, res.Error, "delete expired secrets")
+	}
+	return res.RowsAffected, nil
 }

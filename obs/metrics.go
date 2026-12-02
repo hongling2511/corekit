@@ -22,27 +22,36 @@ import (
 //   - http_server_requests_total{method, route, status}
 //   - http_server_request_duration_seconds{method, route, status} (histogram)
 //
-// route is the route template, "" when no route matched; and the task
+// route is the route template, "" when no route matched; the task
 // metrics of a task worker:
 //
 //   - worker_tasks_total{type, result}
 //   - worker_task_duration_seconds{type, result} (histogram)
 //
 // type is the task type and result success or failure; a task that
-// panicked is a failure. Create one per process and pass it to every server
-// and worker; it is safe for concurrent use.
+// panicked is a failure. And the cron job metrics of a scheduler:
+//
+//   - cron_job_runs_total{job, result}
+//   - cron_job_duration_seconds{job, result} (histogram)
+//
+// result is how a run ended, such as "ok" or "error". Create one per
+// process and pass it to every server, worker and scheduler; it is safe for
+// concurrent use.
 type Metrics struct {
 	reg          *prometheus.Registry
 	requests     *prometheus.CounterVec
 	duration     *prometheus.HistogramVec
 	tasks        *prometheus.CounterVec
 	taskDuration *prometheus.HistogramVec
+	cronRuns     *prometheus.CounterVec
+	cronDuration *prometheus.HistogramVec
 }
 
-// NewMetrics returns a process's metrics, with no request or task recorded yet.
+// NewMetrics returns a process's metrics, with no request, task or job run recorded yet.
 func NewMetrics() *Metrics {
 	labels := []string{"method", "route", "status"}
 	taskLabels := []string{"type", "result"}
+	cronLabels := []string{"job", "result"}
 	m := &Metrics{
 		reg: prometheus.NewRegistry(),
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -63,9 +72,18 @@ func NewMetrics() *Metrics {
 			Help:    "Time to run a task, by task type and result (success or failure).",
 			Buckets: prometheus.DefBuckets,
 		}, taskLabels),
+		cronRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "cron_job_runs_total",
+			Help: "Runs of cron jobs, by job and result.",
+		}, cronLabels),
+		cronDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "cron_job_duration_seconds",
+			Help:    "Time a run of a cron job took, by job and result.",
+			Buckets: prometheus.DefBuckets,
+		}, cronLabels),
 	}
 	m.reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		m.requests, m.duration, m.tasks, m.taskDuration)
+		m.requests, m.duration, m.tasks, m.taskDuration, m.cronRuns, m.cronDuration)
 	return m
 }
 
@@ -85,6 +103,13 @@ func (m *Metrics) RecordHTTPRequest(_ context.Context, method, route string, sta
 	code := strconv.Itoa(status)
 	m.requests.WithLabelValues(method, route, code).Inc()
 	m.duration.WithLabelValues(method, route, code).Observe(d.Seconds())
+}
+
+// RecordCronRun adds one finished run of the cron job job, which ended with
+// result.
+func (m *Metrics) RecordCronRun(_ context.Context, job, result string, d time.Duration) {
+	m.cronRuns.WithLabelValues(job, result).Inc()
+	m.cronDuration.WithLabelValues(job, result).Observe(d.Seconds())
 }
 
 func (m *Metrics) handler() http.Handler {

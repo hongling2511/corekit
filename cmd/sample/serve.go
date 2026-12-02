@@ -26,7 +26,8 @@ import (
 // placeholder component; the users live in the database db.dsn names.
 // With redis.addr set, user reads go through a Redis cache, /readyz
 // checks Redis and the task routes queue tasks there; with_worker also
-// runs the task worker, before the HTTP server. Environment variables read by serve alone make the
+// runs the task worker, before the HTTP server, and with_cron the
+// scheduler, after it. Environment variables read by serve alone make the
 // placeholder demonstrate the shutdown behaviour and add demo readiness
 // checks; they are not configuration keys.
 const (
@@ -154,12 +155,20 @@ func serveCommand(opts *Options) app.Command {
 				// the tasks its last requests queue can still run.
 				components = append(components, newWorker(opts, rdb, tracer, metrics, demo))
 			}
+			components = append(components, server)
+			if opts.WithCron {
+				scheduler, err := newScheduler(opts, rdb, tracer, metrics, tx)
+				if err != nil {
+					return err
+				}
+				components = append(components, scheduler)
+			}
 			// The drain runs last so it stops first: /readyz fails at once and
 			// the others keep serving through the drain window.
-			components = append(components, server, second, admin.Drain(opts.Shutdown.DrainWindow))
+			components = append(components, second, admin.Drain(opts.Shutdown.DrainWindow))
 			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, components...); err != nil {
-				// The connections go with the process: a worker given up at
-				// the timeout may still be using the Redis client.
+				// The connections go with the process: a worker or job run
+				// given up at the timeout may still be using the Redis client.
 				return err
 			}
 			if rdb != nil {
