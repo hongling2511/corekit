@@ -151,6 +151,11 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"redis.password":          "",
 		"redis.db":                float64(0),
 		"redis.pool_size":         float64(0),
+		"worker.concurrency":      float64(10),
+		"worker.max_retry":        float64(5),
+		"worker.retry_delay":      float64(time.Second),
+		"worker.timeout":          float64(10 * time.Minute),
+		"with_worker":             false,
 		"token":                   "",
 		"labels":                  nil,
 		// No optional middleware is enabled; the built-ins' parameters have defaults.

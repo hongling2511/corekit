@@ -16,9 +16,10 @@ import (
 	"github.com/hongling2511/corekit/httpx"
 )
 
-// demoRoutesEnv, read by serve alone, adds routes that demonstrate how the
-// server answers an unregistered error, a panic and a slow request. It is
-// not a configuration key.
+// demoRoutesEnv, read by serve and worker alone, adds routes that
+// demonstrate how the server answers an unregistered error, a panic and a
+// slow request, and the demo task, queued by POST /demo/tasks, that
+// demonstrates how the worker runs tasks. It is not a configuration key.
 const demoRoutesEnv = "SAMPLE_DEMO_ROUTES"
 
 // demoRoutes reports whether the demo routes are on.

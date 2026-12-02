@@ -1,6 +1,6 @@
 // Command sample is the corekit sample binary. Its options object composes
 // the library's log, shutdown, HTTP, middleware, management, tracing,
-// database and Redis options blocks with fields of its own.
+// database, Redis and task worker options blocks with fields of its own.
 package main
 
 import (
@@ -23,6 +23,7 @@ import (
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
 	"github.com/hongling2511/corekit/redisx"
+	"github.com/hongling2511/corekit/worker"
 )
 
 // docs/errcodes.md is exported from the registry; a test fails when it is stale.
@@ -45,6 +46,8 @@ type Options struct {
 	Tracing    obs.TracingOptions  `mapstructure:"tracing"`
 	DB         db.Options          `mapstructure:"db"`
 	Redis      redisx.Options      `mapstructure:"redis"`
+	Worker     worker.Options      `mapstructure:"worker"`
+	WithWorker bool                `mapstructure:"with_worker"`         // serve also runs the task worker, in the same process
 	Token      string              `mapstructure:"token" secret:"true"` // a secret, redacted when printed
 	Labels     map[string]string   `mapstructure:"labels"`              // free-form name/value pairs, set in the config file
 
@@ -61,6 +64,7 @@ func newOptions() *Options {
 		Tracing:    *obs.NewTracingOptions(),
 		DB:         *db.NewOptions(),
 		Redis:      *redisx.NewOptions(),
+		Worker:     *worker.NewOptions(),
 	}
 	o.middlewares = middleware.NewRegistry(&o.Middleware)
 	o.middlewares.Register("served_by", servedBy)
@@ -69,6 +73,7 @@ func newOptions() *Options {
 
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.Token, "token", o.Token, "API token")
+	fs.BoolVar(&o.WithWorker, "with_worker", o.WithWorker, "serve also runs the task worker in the same process; needs redis.addr")
 }
 
 func (o *Options) Complete() error { return nil }
@@ -84,7 +89,7 @@ func main() {
 	// the process log, set up by the start-up pipeline.
 	redis.SetLogger(redisLogger{})
 	opts := newOptions()
-	os.Exit(app.New("sample", opts, serveCommand(opts), migrateCommand(opts)).Run(context.Background(), os.Args[1:]))
+	os.Exit(app.New("sample", opts, serveCommand(opts), workerCommand(opts), migrateCommand(opts)).Run(context.Background(), os.Args[1:]))
 }
 
 // redisLogger hands go-redis's log lines, such as a pool that fails to

@@ -87,6 +87,13 @@ func (t *Tracer) StartServerSpan(ctx context.Context, name string, header http.H
 	return ctx, span.SpanContext().TraceID().String(), func() { span.End() }
 }
 
+// Inject writes the W3C traceparent of the span ctx carries into header,
+// so that work handed on, such as a queued task, continues the trace with
+// StartServerSpan. It writes nothing when ctx carries no span.
+func (t *Tracer) Inject(ctx context.Context, header http.Header) {
+	t.propagator.Inject(ctx, propagation.HeaderCarrier(header))
+}
+
 // Name returns "tracing".
 func (t *Tracer) Name() string { return "tracing" }
 
