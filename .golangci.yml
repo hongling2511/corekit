@@ -98,6 +98,15 @@ linters:
           deny:
             - pkg: github.com/hibiken/asynq
               desc: asynq is used only in worker; queue tasks with worker.Client and handle them with worker.Server
+        # The cron expression parser stays in cron, which schedules the jobs.
+        robfig-cron-only-in-cron:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/cron/**"
+          deny:
+            - pkg: github.com/robfig/cron
+              desc: robfig/cron is used only in cron; register a job on a cron.Registry
         # testcontainers stays in testkit, which starts the containers; tests take an address from it.
         testcontainers-only-in-testkit:
           list-mode: lax

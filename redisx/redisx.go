@@ -69,8 +69,8 @@ type Tracer interface {
 }
 
 // Client is go-redis's client, the type New returns. Code that borrows the
-// program's client, such as worker, names it as redisx.Client without
-// importing go-redis.
+// program's client, such as worker and cron, names it as redisx.Client
+// without importing go-redis.
 type Client = redis.Client
 
 // New returns a client configured by opts whose calls are spans started
@@ -148,6 +148,39 @@ func (h tracingHook) traced(ctx context.Context) bool {
 // Ping reports whether the server of client answers within ctx; register
 // it as the "redis" readiness check. It is not traced: every probe would
 // otherwise start a trace of its own.
-func Ping(ctx context.Context, client *redis.Client) error {
+func Ping(ctx context.Context, client *Client) error {
 	return client.Ping(context.WithValue(ctx, untracedKey{}, true)).Err()
+}
+
+// advanceScript sets KEYS[1] to ARGV[1] unless it already holds that number
+// or a greater one, and returns {1 if set, the number KEYS[1] holds}.
+var advanceScript = redis.NewScript(`
+local current = tonumber(redis.call('GET', KEYS[1]))
+local value = tonumber(ARGV[1])
+if current and current >= value then
+  return {0, current}
+end
+redis.call('SET', KEYS[1], ARGV[1])
+return {1, value}
+`)
+
+// maxExactInt is the largest integer Redis Lua numbers, doubles, hold
+// exactly.
+const maxExactInt = 1<<53 - 1
+
+// Advance moves the number at key forward to value, atomically, and reports
+// whether it did, with the number key holds afterwards: it does not when
+// key already holds value or a greater number. cron claims each run time
+// of a job with it, at most once across the processes sharing the server
+// while the key is neither lost nor moved back. The key never expires. A
+// value beyond ±2^53-1 is an error.
+func Advance(ctx context.Context, client *Client, key string, value int64) (advanced bool, current int64, err error) {
+	if value > maxExactInt || value < -maxExactInt {
+		return false, 0, fmt.Errorf("redisx: advance %s to %d: beyond ±2^53-1, which Redis Lua numbers hold exactly", key, value)
+	}
+	res, err := advanceScript.Run(ctx, client, []string{key}, value).Int64Slice()
+	if err != nil {
+		return false, 0, err
+	}
+	return res[0] == 1, res[1], nil
 }

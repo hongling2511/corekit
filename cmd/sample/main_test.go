@@ -36,8 +36,8 @@ func sampleBinary(t *testing.T) string {
 // process of its own, except those that run alone, before the parallel
 // ones:
 //   - those that hold the sample to a time bound (a readiness or request
-//     timeout, a drain window, a shutdown deadline), so load does not
-//     break the bound;
+//     timeout, a drain window, a shutdown deadline, a job's run times
+//     within a window), so load does not break the bound;
 //   - those that stop a server to simulate an outage, so no container
 //     another test starts meanwhile takes over its freed port.
 func TestMain(m *testing.M) {
@@ -156,6 +156,9 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"worker.retry_delay":      float64(time.Second),
 		"worker.timeout":          float64(10 * time.Minute),
 		"with_worker":             false,
+		"cron.timeout":            float64(time.Minute),
+		"cron.jobs":               map[string]any{}, // no job overridden
+		"with_cron":               false,
 		"token":                   "",
 		"labels":                  nil,
 		// No optional middleware is enabled; the built-ins' parameters have defaults.
