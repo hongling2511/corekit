@@ -13,8 +13,11 @@ GOVULNCHECK   := $(BIN)/govulncheck-$(GOVULNCHECK_VERSION)/govulncheck
 build:
 	go build ./...
 
+# An explicit per-package timeout, Go's default of 10m written out: a
+# backstop, not a budget. A test package keeps well under it by sharing
+# its servers (testkit.Shared) and running its tests in parallel.
 test:
-	go test -race ./...
+	go test -race -timeout 10m ./...
 
 # golangci-lint runs the linters (including depguard layering rules) and the
 # gofumpt formatter check; govulncheck scans for known vulnerabilities.

@@ -12,7 +12,6 @@ import (
 
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
-	"github.com/hongling2511/corekit/testkit"
 )
 
 // dbServer is a database server in a container: a testkit.MySQL or a testkit.Postgres.
@@ -25,19 +24,9 @@ type dbServer interface {
 // a real server in a container, each test on a fresh database brought to
 // the latest version: the same tests, whatever the driver.
 func TestUserDBStore(t *testing.T) {
-	for _, d := range []struct {
-		driver string
-		start  func(context.Context) (dbServer, error)
-	}{
-		{"mysql", func(ctx context.Context) (dbServer, error) { return testkit.StartMySQL(ctx) }},
-		{"postgres", func(ctx context.Context) (dbServer, error) { return testkit.StartPostgres(ctx) }},
-	} {
-		t.Run(d.driver, func(t *testing.T) {
-			ctx := context.Background()
-			srv, err := d.start(ctx)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = srv.Terminate(ctx) })
-			testUserDBStore(t, d.driver, srv)
+	for _, driver := range []string{"mysql", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			testUserDBStore(t, driver, DBServers[driver].Get(t.Context(), t))
 		})
 	}
 }
@@ -46,10 +35,7 @@ func TestUserDBStore(t *testing.T) {
 // it had a driver, still open MySQL.
 func TestOptionsWithoutADriverOpenMySQL(t *testing.T) {
 	ctx := context.Background()
-	mysql, err := testkit.StartMySQL(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = mysql.Terminate(ctx) })
-	opts := db.Options{DSN: mysql.NewDatabase(t.Context(), t), SlowThreshold: time.Second}
+	opts := db.Options{DSN: DBServers["mysql"].Get(ctx, t).NewDatabase(t.Context(), t), SlowThreshold: time.Second}
 
 	require.NoError(t, opts.Validate())
 	g, err := db.Open(ctx, &opts, nil)

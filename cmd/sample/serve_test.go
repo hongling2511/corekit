@@ -77,6 +77,7 @@ func (s *serving) exit(t *testing.T) (code int, events []string) {
 }
 
 func TestServeStopsInReverseOrderOnSignal(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			s := startServe(t, nil)
@@ -131,6 +132,7 @@ func TestServeExitsWhenAComponentHangsPastTheShutdownTimeout(t *testing.T) {
 }
 
 func TestServeStopsTheOthersWhenAComponentFails(t *testing.T) {
+	t.Parallel()
 	s := startServe(t, []string{"SAMPLE_DEMO_FAIL=100ms"})
 
 	code, events := s.exit(t)
@@ -156,6 +158,7 @@ func TestServeStopsTheOthersWhenAComponentFails(t *testing.T) {
 }
 
 func TestShutdownTimeoutMustBePositive(t *testing.T) {
+	t.Parallel()
 	r := run(t, nil, "serve", "--shutdown.timeout=0s")
 
 	assert.NotEqual(t, 0, r.code)
@@ -177,6 +180,7 @@ func TestServeSecondSignalEndsTheProcessAtOnce(t *testing.T) {
 }
 
 func TestInvalidDemoSettingsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, env := range []string{"SAMPLE_DEMO_FAIL=-1s", "SAMPLE_DEMO_FAIL=soon", "SAMPLE_DEMO_HANG=maybe", "SAMPLE_DEMO_ROUTES=maybe"} {
 		t.Run(env, func(t *testing.T) {
 			r := run(t, []string{env}, "serve")
@@ -189,6 +193,7 @@ func TestInvalidDemoSettingsAreRejected(t *testing.T) {
 }
 
 func TestDemoSettingsDoNotAffectOperationsCommands(t *testing.T) {
+	t.Parallel()
 	// The demo knobs belong to serve only: not flags, not configuration keys.
 	for _, args := range [][]string{{"version", "--help"}, {"config", "print", "--help"}} {
 		r := run(t, nil, args...)

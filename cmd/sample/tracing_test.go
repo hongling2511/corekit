@@ -147,6 +147,7 @@ func fields(t *testing.T, msg []byte, num protowire.Number) [][]byte {
 }
 
 func TestSpansAreExportedWithOTLPWhenABackendIsConfigured(t *testing.T) {
+	t.Parallel()
 	recv := startOTLPReceiver(t, 0)
 	s, base, _ := startBoth(t, nil, "--tracing.endpoint="+recv.root+"/v1/traces")
 
@@ -168,6 +169,7 @@ func TestSpansAreExportedWithOTLPWhenABackendIsConfigured(t *testing.T) {
 }
 
 func TestNothingIsExportedWithoutABackend(t *testing.T) {
+	t.Parallel()
 	recv := startOTLPReceiver(t, 0)
 	// The standard OpenTelemetry variable is not a corekit configuration key.
 	s, base, _ := startBoth(t, []string{"OTEL_EXPORTER_OTLP_ENDPOINT=" + recv.root})

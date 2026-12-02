@@ -14,16 +14,13 @@ import (
 
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/obs"
-	"github.com/hongling2511/corekit/testkit"
 )
 
 func TestADatabaseCallOutsideAnySpanIsStillTraced(t *testing.T) {
 	// A background job reads users with a plain context, no request around
 	// it: its database calls are traces of their own.
 	ctx := context.Background()
-	mysql, err := testkit.StartMySQL(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = mysql.Terminate(ctx) })
+	mysql := DBServers["mysql"].Get(ctx, t)
 	var mu sync.Mutex
 	var exported [][]byte
 	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
