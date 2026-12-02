@@ -16,6 +16,7 @@ import (
 // A program that uses the library's tracer and Redis client directly, with
 // no middleware putting a trace ID in the log context.
 func TestRedisCallsUnderASpanAreItsChildrenWithoutALogTraceID(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	recv := startOTLPReceiver(t, 0)
 	ctx := t.Context()

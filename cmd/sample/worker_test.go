@@ -50,6 +50,7 @@ type taskLine struct {
 }
 
 func TestAWelcomeRequestReturnsAtOnceAndTheWorkerSendsIt(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	_, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
 	w := startWorker(t, srv, nil)
@@ -73,6 +74,7 @@ func TestAWelcomeRequestReturnsAtOnceAndTheWorkerSendsIt(t *testing.T) {
 }
 
 func TestWelcomingAnUnknownUserQueuesNothing(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	_, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
 
@@ -126,6 +128,7 @@ func startQueue(t *testing.T, args ...string) (base string, w *serving) {
 }
 
 func TestTaskLogsCarryTheTraceIDOfTheRequestThatQueuedThem(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	_, base := startHTTP(t, nil, "--redis.addr="+srv.Addr())
 	w := startWorker(t, srv, nil)
@@ -140,6 +143,7 @@ func TestTaskLogsCarryTheTraceIDOfTheRequestThatQueuedThem(t *testing.T) {
 }
 
 func TestAFailingTaskIsRetriedUntilItSucceeds(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.retry_delay=10ms")
 
 	id := queueDemo(t, base, `{"id":"flaky","fail":2}`)
@@ -166,6 +170,7 @@ func deadTasks(t *testing.T, base string) []map[string]any {
 }
 
 func TestATaskWhoseRetriesRunOutGoesToTheDeadLetterQueue(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.retry_delay=10ms", "--worker.max_retry=2")
 	assert.Empty(t, deadTasks(t, base), "no task yet")
 
@@ -217,6 +222,7 @@ func TestARunPastItsTimeoutFails(t *testing.T) {
 }
 
 func TestTheWorkerTimeoutBoundsEveryRun(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.max_retry=0", "--worker.timeout=1s")
 
 	id := queueDemo(t, base, `{"id":"slow","sleep":"10s"}`)
@@ -224,6 +230,7 @@ func TestTheWorkerTimeoutBoundsEveryRun(t *testing.T) {
 	assert.Equal(t, "context deadline exceeded", waitForTask(t, w, "task failed", id).Error)
 }
 
+// Runs alone: the 400ms runs must overlap, a time bound load could break.
 func TestAWorkerRunsUpToItsConcurrencyAtATime(t *testing.T) {
 	base, w := startQueue(t, "--worker.concurrency=2")
 
@@ -249,6 +256,7 @@ func TestAWorkerRunsUpToItsConcurrencyAtATime(t *testing.T) {
 }
 
 func TestAPanickingTaskFailsWithoutStoppingTheWorker(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.max_retry=0")
 
 	bad := queueDemo(t, base, `{"id":"bad","panic":true}`)
@@ -262,6 +270,7 @@ func TestAPanickingTaskFailsWithoutStoppingTheWorker(t *testing.T) {
 }
 
 func TestTaskMetricsAppearOnTheManagementPort(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.max_retry=0")
 	admin := w.listening(t, "admin server listening")
 
@@ -281,6 +290,7 @@ func TestTaskMetricsAppearOnTheManagementPort(t *testing.T) {
 }
 
 func TestServeCanRunTheWorkerInTheSameProcess(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr(), "--with_worker")
 	ada := createUser(t, base, "ada")
@@ -314,6 +324,7 @@ func TestServeCanRunTheWorkerInTheSameProcess(t *testing.T) {
 }
 
 func TestStoppingTheWorkerFinishesTheTasksInFlight(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t)
 	id := queueDemo(t, base, `{"id":"long","sleep":"1s"}`)
 	waitForDemo(t, w, "demo task started", "long")
@@ -376,6 +387,7 @@ func TestAWorkerStillRunningATaskAtTheShutdownTimeoutExitsUncleanlyInTime(t *tes
 }
 
 func TestTheWorkerNeedsRedis(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{{"worker"}, {"serve", "--with_worker", "--db.dsn=root@tcp(127.0.0.1:1)/x"}} {
 		r := run(t, nil, args...)
 
@@ -385,6 +397,7 @@ func TestTheWorkerNeedsRedis(t *testing.T) {
 }
 
 func TestInvalidWorkerOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, arg := range []string{"--worker.concurrency=0", "--worker.max_retry=-1", "--worker.retry_delay=0s", "--worker.timeout=-1s"} {
 		r := run(t, nil, "worker", arg)
 
@@ -405,6 +418,7 @@ func logTime(t *testing.T, l logLine) time.Time {
 }
 
 func TestADelayedTaskNeverStartsEarlyWhateverTheSubsecondItIsQueuedAt(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t)
 	const n = 8
 	queued := map[string]time.Time{}
@@ -422,6 +436,7 @@ func TestADelayedTaskNeverStartsEarlyWhateverTheSubsecondItIsQueuedAt(t *testing
 }
 
 func TestARetryNeverStartsBeforeItsDelayWhateverTheSubsecondItFailsAt(t *testing.T) {
+	t.Parallel()
 	base, w := startQueue(t, "--worker.retry_delay=1s")
 	const n = 8
 	ids := map[string]string{}
@@ -452,6 +467,7 @@ func TestATaskThatFinishesWithinTheShutdownTimeoutIsNotCutShort(t *testing.T) {
 }
 
 func TestTheWorkerPollingTheQueueStartsNoTrace(t *testing.T) {
+	t.Parallel()
 	srv := testkit.StartRedis(t.Context(), t)
 	recv := startOTLPReceiver(t, 0)
 	s, base := startHTTP(t, nil, "--redis.addr="+srv.Addr(), "--with_worker", "--tracing.endpoint="+recv.root+"/v1/traces")
