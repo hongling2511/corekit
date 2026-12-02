@@ -39,12 +39,12 @@ func (h *authHandler) login(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	id, err := h.users.CheckPassword(ctx, req.UserID, req.Password)
+	id, stamp, err := h.users.Login(ctx, req.UserID, req.Password)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	tok, err := h.jwt.Issue(ctx, id)
+	tok, err := h.jwt.Issue(ctx, id, stamp)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
@@ -62,7 +62,8 @@ func (h *authHandler) refresh(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	tok, err := h.jwt.Refresh(c.Request.Context(), req.Token)
+	// Only while the user still exists and their password is unchanged.
+	tok, err := h.jwt.Refresh(c.Request.Context(), req.Token, h.users.CredentialStamp)
 	if err != nil {
 		httpx.Fail(c, err)
 		return

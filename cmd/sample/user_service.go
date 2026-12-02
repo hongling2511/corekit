@@ -119,9 +119,16 @@ func (s *userService) Delete(ctx context.Context, id string) error { return s.st
 // theirs. An unknown user, one without a password and a wrong password are
 // all errx.ErrUnauthenticated, so callers cannot tell which.
 func (s *userService) CheckPassword(ctx context.Context, id, password string) (auth.Identity, error) {
+	who, _, err := s.Login(ctx, id, password)
+	return who, err
+}
+
+// Login checks password like CheckPassword and also returns the user's
+// credential stamp (see CredentialStamp) as of that check.
+func (s *userService) Login(ctx context.Context, id, password string) (auth.Identity, string, error) {
 	hash, err := s.credentials.PasswordHash(ctx, id)
 	if err != nil && !errors.Is(err, ErrUserNotFound) {
-		return auth.Identity{}, err
+		return auth.Identity{}, "", err
 	}
 	known := err == nil && hash != ""
 	if !known {
@@ -130,9 +137,26 @@ func (s *userService) CheckPassword(ctx context.Context, id, password string) (a
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil || !known {
 		// A fixed summary: the ID is the caller's claim, not who they are.
-		return auth.Identity{}, errx.ErrUnauthenticated.Wrap(nil, "password check failed")
+		return auth.Identity{}, "", errx.ErrUnauthenticated.Wrap(nil, "password check failed")
 	}
-	return auth.Identity{UserID: id}, nil
+	return auth.Identity{UserID: id}, hash, nil
+}
+
+// CredentialStamp returns the credential stamp of the user with id, which
+// changes whenever their password does: its bcrypt hash, salted afresh each
+// time. A user who no longer exists, or has no password, is
+// errx.ErrUnauthenticated. It is an auth.CredentialStamp.
+func (s *userService) CredentialStamp(ctx context.Context, id string) (string, error) {
+	hash, err := s.credentials.PasswordHash(ctx, id)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		return "", errx.ErrUnauthenticated.Wrap(nil, "the user no longer exists")
+	case err != nil:
+		return "", err
+	case hash == "":
+		return "", errx.ErrUnauthenticated.Wrap(nil, "the user has no password")
+	}
+	return hash, nil
 }
 
 // Me returns the user the request comes from: the identity in ctx, put

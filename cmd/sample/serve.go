@@ -77,12 +77,6 @@ func serveCommand(opts *Options) app.Command {
 	return app.Command{
 		Name:  "serve",
 		Short: "Run the service until SIGINT or SIGTERM",
-		Validate: func() error {
-			if opts.Auth.JWT.Key == "" {
-				return errors.New("auth.jwt.key: must be set to serve; the login route issues tokens with it")
-			}
-			return nil
-		},
 		Run: func(ctx context.Context) error {
 			second, err := demoPlaceholder("second")
 			if err != nil {
@@ -117,25 +111,32 @@ func serveCommand(opts *Options) app.Command {
 			userSvc := newUserService(tx, store, dbUsers, secretStore)
 			users := &userHandler{svc: userSvc}
 			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
-			jwt, err := auth.NewJWT(&opts.Auth.JWT)
-			if err != nil {
-				return err
+			// Authentication, and the routes that hand out tokens, only with
+			// the auth middleware: Options.Validate then ensured the key.
+			var logins *authHandler
+			if opts.authEnabled() {
+				jwt, err := auth.NewJWT(&opts.Auth.JWT)
+				if err != nil {
+					return err
+				}
+				logins = &authHandler{users: userSvc, jwt: jwt}
+				strategy, err := opts.strategies.Build(userSvc.CheckPassword)
+				if err != nil {
+					return err
+				}
+				opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
+					return auth.Authenticate(ctx, r, strategy)
+				}, "/login", "/refresh") // the routes that hand out tokens stay open
 			}
-			logins := &authHandler{users: userSvc, jwt: jwt}
-			strategy, err := opts.strategies.Build(userSvc.CheckPassword)
-			if err != nil {
-				return err
-			}
-			opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
-				return auth.Authenticate(ctx, r, strategy)
-			}, "/login", "/refresh") // the routes that hand out tokens stay open
 			optional, err := opts.middlewares.Build(httpx.Fail)
 			if err != nil {
 				return err
 			}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
-				logins.routes(r)
+				if logins != nil {
+					logins.routes(r)
+				}
 				users.routes(r)
 				secrets.routes(r)
 				if demo {

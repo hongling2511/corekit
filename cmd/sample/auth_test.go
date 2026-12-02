@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 	"github.com/hongling2511/corekit/testkit"
 )
 
-// testJWTKey is the JWT signing key the tests serve with; startServe passes it.
+// testJWTKey is the JWT signing key the tests enable auth with.
 const testJWTKey = "test-signing-key-0123456789abcdef"
 
 type token struct {
@@ -25,15 +26,25 @@ type token struct {
 	ExpiresAt string `json:"expires_at"`
 }
 
+// authArgs are the arguments that enable the auth middleware, with its key.
+var authArgs = []string{"--middleware.enabled=auth", "--auth.jwt.key=" + testJWTKey}
+
 // startAuth starts serve on a fresh database twice: open, without the auth
 // middleware, to create users, and with it enabled and args. It returns
 // both base URLs and the second process.
 func startAuth(t *testing.T, args ...string) (s *serving, open, base string) {
 	t.Helper()
-	dsn := migratedDatabase(t)
-	_, open = startHTTPOn(t, dsn, nil)
-	s, base = startHTTPOn(t, dsn, nil, append([]string{"--middleware.enabled=auth"}, args...)...)
+	s, open, base, _ = startAuthOn(t, args...)
 	return s, open, base
+}
+
+// startAuthOn is startAuth that also returns the database's DSN.
+func startAuthOn(t *testing.T, args ...string) (s *serving, open, base, dsn string) {
+	t.Helper()
+	dsn = migratedDatabase(t)
+	_, open = startHTTPOn(t, dsn, nil)
+	s, base = startHTTPOn(t, dsn, nil, append(slices.Clone(authArgs), args...)...)
+	return s, open, base, dsn
 }
 
 // createUser creates a user named name with password and returns it.
@@ -185,6 +196,32 @@ func TestRefreshRejectsExpiredInvalidAndTooOldTokens(t *testing.T) {
 	})
 }
 
+func TestRefreshReconfirmsTheUser(t *testing.T) {
+	t.Run("deleted since the login", func(t *testing.T) {
+		_, open, base := startAuth(t)
+		ada := createUser(t, open, "ada", "correct horse")
+		tok := login(t, base, ada.ID, "correct horse")
+		testkit.AssertOK(t, refresh(t, base, tok), nil) // refreshable until then
+
+		testkit.AssertOK(t, request(t, http.MethodDelete, open+"/users/"+ada.ID, ""), nil)
+
+		assertUnauthenticated(t, refresh(t, base, tok))
+	})
+	t.Run("password changed since the login", func(t *testing.T) {
+		_, open, base, dsn := startAuthOn(t)
+		ada := createUser(t, open, "ada", "correct horse")
+		tok := login(t, base, ada.ID, "correct horse")
+		testkit.AssertOK(t, refresh(t, base, tok), nil) // refreshable until then
+
+		hash, err := bcrypt.GenerateFromPassword([]byte("battery staple"), bcrypt.MinCost)
+		require.NoError(t, err)
+		mysqlDriver.exec(t, dsn, "UPDATE users SET password_hash = '"+string(hash)+"' WHERE id = "+ada.ID)
+
+		assertUnauthenticated(t, refresh(t, base, tok))
+		testkit.AssertOK(t, refresh(t, base, login(t, base, ada.ID, "battery staple")), nil) // a new login's token is
+	})
+}
+
 func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
 	for _, tt := range []struct {
 		strategy          string
@@ -294,7 +331,7 @@ func TestPasswordsAreStoredOnlyAsHashes(t *testing.T) {
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		dsn := d.migratedDatabase(t)
 		_, open := startHTTPOn(t, dsn, nil, d.args(dsn)...)
-		_, base := startHTTPOn(t, dsn, nil, append(d.args(dsn), "--middleware.enabled=auth")...)
+		_, base := startHTTPOn(t, dsn, nil, append(d.args(dsn), authArgs...)...)
 		const password = "correct horse"
 		ada := createUser(t, open, "ada", password)
 
@@ -326,15 +363,22 @@ func TestJWTKeyIsASecretAndChecked(t *testing.T) {
 			assert.NotContains(t, r.stderr+r.stdout, "--auth.jwt.key=short", "the key is not echoed")
 		}
 	})
-	t.Run("serve needs one", func(t *testing.T) {
-		r := run(t, nil, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn="+migratedDatabase(t))
+	t.Run("required once auth is enabled", func(t *testing.T) {
+		for _, command := range [][]string{
+			{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + migratedDatabase(t)},
+			{"config", "print"},
+		} {
+			r := run(t, nil, append(command, "--middleware.enabled=auth")...)
 
-		assert.NotEqual(t, 0, r.code)
-		assert.Contains(t, r.stderr, "invalid config: auth.jwt.key: must be set")
-		assert.Empty(t, r.stdout, "rejected before logging starts and before the database is opened")
-		for _, command := range [][]string{{"version"}, {"config", "print"}} {
-			assert.Equal(t, 0, run(t, nil, command...).code, "only serve needs the key")
+			assert.NotEqual(t, 0, r.code)
+			assert.Contains(t, r.stderr, "invalid config: auth.jwt.key: must be set when middleware.enabled includes auth")
+			assert.Empty(t, r.stdout, "rejected in the common validation, before logging starts and before the database is opened")
 		}
+	})
+	t.Run("not needed without auth", func(t *testing.T) {
+		_, base := startHTTP(t, nil)                // no key, no auth middleware
+		createUser(t, base, "ada", "correct horse") // serving, unauthenticated
+		assert.Equal(t, http.StatusNotFound, request(t, http.MethodPost, base+"/login", `{"user_id": "1", "password": "x"}`).Status, "no login without auth")
 	})
 	for _, tt := range []struct{ arg, want string }{
 		{"--auth.jwt.ttl=0s", "auth.jwt.ttl"},

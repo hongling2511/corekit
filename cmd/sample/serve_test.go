@@ -41,7 +41,7 @@ func startServe(t *testing.T, env []string, args ...string) *serving {
 // names, already migrated.
 func startServeOn(t *testing.T, dsn string, env []string, args ...string) *serving {
 	t.Helper()
-	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn, "--auth.jwt.key=" + testJWTKey}, args...)
+	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn}, args...)
 	return &serving{testkit.Start(t.Context(), t, sampleBinary(t), env, args...)}
 }
 
@@ -185,7 +185,7 @@ func TestServeSecondSignalEndsTheProcessAtOnce(t *testing.T) {
 func TestInvalidDemoSettingsAreRejected(t *testing.T) {
 	for _, env := range []string{"SAMPLE_DEMO_FAIL=-1s", "SAMPLE_DEMO_FAIL=soon", "SAMPLE_DEMO_HANG=maybe", "SAMPLE_DEMO_ROUTES=maybe"} {
 		t.Run(env, func(t *testing.T) {
-			r := run(t, []string{env}, "serve", "--auth.jwt.key="+testJWTKey)
+			r := run(t, []string{env}, "serve")
 
 			assert.NotEqual(t, 0, r.code)
 			name, _, _ := strings.Cut(env, "=")

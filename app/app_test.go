@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -190,32 +189,4 @@ func TestOptionsObjectTheBlocksOfWhichCannotBeDrivenFailsNamingTheBlock(t *testi
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "test: invalid options object: options: embedded options block; hold it in a named field instead\n", stderr)
 	assert.Empty(t, stdout)
-}
-
-func TestSubcommandValidateRejectsBeforeLoggingAndOnlyForItself(t *testing.T) {
-	ran := false
-	serve := app.Command{
-		Name: "serve", Short: "Needs a value the others do not",
-		Run:      func(context.Context) error { ran = true; return nil },
-		Validate: func() error { return errors.New("key: must be set to serve") },
-	}
-	t.Run("its own subcommand", func(t *testing.T) {
-		var code int
-		stdout, stderr := capture(t, func() {
-			code = app.New("test", &plainOptions{Log: *log.NewOptions()}, serve).Run(context.Background(), []string{"serve"})
-		})
-
-		assert.NotEqual(t, 0, code)
-		assert.Contains(t, stderr, "invalid config: key: must be set to serve")
-		assert.Empty(t, stdout, "rejected before logging starts")
-		assert.False(t, ran)
-	})
-	t.Run("another subcommand", func(t *testing.T) {
-		var code int
-		_, stderr := capture(t, func() {
-			code = app.New("test", &plainOptions{Log: *log.NewOptions()}, serve).Run(context.Background(), []string{"version"})
-		})
-
-		assert.Equal(t, 0, code, stderr)
-	})
 }

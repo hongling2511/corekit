@@ -5,10 +5,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -77,7 +79,18 @@ func (o *Options) AddFlags(fs *pflag.FlagSet) {
 }
 
 func (o *Options) Complete() error { return nil }
-func (o *Options) Validate() error { return nil }
+
+// Validate requires auth.jwt.key once the auth middleware is enabled: the
+// login route issues tokens with it. Without auth no key is needed.
+func (o *Options) Validate() error {
+	if o.authEnabled() && o.Auth.JWT.Key == "" {
+		return errors.New("auth.jwt.key: must be set when middleware.enabled includes auth; the login route issues tokens with it")
+	}
+	return nil
+}
+
+// authEnabled tells whether the auth middleware is enabled.
+func (o *Options) authEnabled() bool { return slices.Contains(o.Middleware.Enabled, "auth") }
 
 // Logging hands the log options block to the start-up pipeline.
 func (o *Options) Logging() *log.Options { return &o.Log }

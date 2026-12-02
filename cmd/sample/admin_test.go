@@ -50,6 +50,7 @@ func get(t *testing.T, url string) (int, string) {
 }
 
 func TestLivezAnswersOnTheManagementPort(t *testing.T) {
+	t.Parallel()
 	_, _, admin := startBoth(t, nil)
 
 	status, _ := get(t, admin+"/livez")
@@ -58,6 +59,7 @@ func TestLivezAnswersOnTheManagementPort(t *testing.T) {
 }
 
 func TestReadyzFailsWhenAnyCheckFailsWhileLivezStaysUp(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		desc, checks string
 		ready        int
@@ -92,6 +94,7 @@ func TestReadyzFailsWhenAnyCheckFailsWhileLivezStaysUp(t *testing.T) {
 }
 
 func TestReadinessFailureReasonsGoToTheLog(t *testing.T) {
+	t.Parallel()
 	s, _, admin := startBoth(t, []string{"SAMPLE_DEMO_CHECKS=db:ok,redis:fail"})
 
 	_, body := get(t, admin+"/readyz")
@@ -120,13 +123,15 @@ func TestAHangingCheckFailsReadinessWithinTheTimeout(t *testing.T) {
 }
 
 func TestInvalidDemoChecksAreRejected(t *testing.T) {
-	r := run(t, []string{"SAMPLE_DEMO_CHECKS=db:maybe"}, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--auth.jwt.key="+testJWTKey)
+	t.Parallel()
+	r := run(t, []string{"SAMPLE_DEMO_CHECKS=db:maybe"}, "serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0")
 
 	assert.NotEqual(t, 0, r.code)
 	assert.Contains(t, r.stderr, "SAMPLE_DEMO_CHECKS")
 }
 
 func TestVersionAnswersOnTheManagementPortLikeTheVersionCommand(t *testing.T) {
+	t.Parallel()
 	_, _, admin := startBoth(t, nil)
 
 	status, body := get(t, admin+"/version")
@@ -138,6 +143,7 @@ func TestVersionAnswersOnTheManagementPortLikeTheVersionCommand(t *testing.T) {
 }
 
 func TestManagementEndpointsAreNotOnTheBusinessPort(t *testing.T) {
+	t.Parallel()
 	_, base, admin := startBoth(t, nil)
 
 	for _, path := range []string{"/livez", "/readyz", "/metrics", "/debug/pprof/", "/debug/pprof/cmdline", "/version"} {
@@ -156,6 +162,7 @@ func TestManagementEndpointsAreNotOnTheBusinessPort(t *testing.T) {
 }
 
 func TestPprofCanBeTurnedOff(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want int
@@ -197,6 +204,7 @@ func scrape(t *testing.T, admin string) map[string]float64 {
 }
 
 func TestHTTPRequestMetricsChangeAfterRequests(t *testing.T) {
+	t.Parallel()
 	_, base, admin := startBoth(t, demoRoutes)
 	type series struct{ route, status string }
 	requests := map[series]int{
@@ -233,6 +241,7 @@ func TestHTTPRequestMetricsChangeAfterRequests(t *testing.T) {
 }
 
 func TestInvalidManagementAndTracingOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -277,6 +286,7 @@ func total(t *testing.T, p *profile.Profile, typ string) int64 {
 }
 
 func TestNamedProfilesWithSecondsAreDeltasOverThatWindow(t *testing.T) {
+	t.Parallel()
 	_, base, admin := startBoth(t, nil)
 	for range 50 { // allocations before the window
 		request(t, http.MethodGet, base+"/users", "")
@@ -306,6 +316,7 @@ func TestNamedProfilesWithSecondsAreDeltasOverThatWindow(t *testing.T) {
 }
 
 func TestInvalidProfileWindowsAreRejected(t *testing.T) {
+	t.Parallel()
 	_, _, admin := startBoth(t, nil)
 
 	for _, query := range []string{"heap?seconds=0", "heap?seconds=1.5", "heap?seconds=x", "heap?seconds=1&debug=1"} {
@@ -315,6 +326,7 @@ func TestInvalidProfileWindowsAreRejected(t *testing.T) {
 }
 
 func TestHeapProfileCollectsGarbageOnlyWhenGCIsPositive(t *testing.T) {
+	t.Parallel()
 	_, _, admin := startBoth(t, []string{"GOGC=off"}) // no collection but the ones asked for
 	gcs := func() float64 { return scrape(t, admin)["go_gc_duration_seconds_count"] }
 
@@ -353,6 +365,7 @@ func TestReadinessFailsAtOnceOnStopWhileTheServiceKeepsServingThroughTheDrainWin
 }
 
 func TestDrainWindowMustFitInTheShutdownTimeout(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"--shutdown.drain_window=-1s"},
 		{"--shutdown.drain_window=30s"},

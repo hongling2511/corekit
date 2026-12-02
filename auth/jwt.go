@@ -2,6 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -76,19 +79,36 @@ func NewJWT(o *JWTOptions) (*JWT, error) {
 	return &JWT{opts: *o, key: []byte(o.Key)}, nil
 }
 
-// claims are a token's claims: the user as the subject and, in orig_iat,
-// when the login that began the chain of refreshes happened.
+// claims are a token's claims: the user as the subject; in orig_iat, when
+// the login that began the chain of refreshes happened; and, in stp, a
+// keyed digest of the user's credential stamp at that login.
 type claims struct {
 	jwt.RegisteredClaims
-	OrigIssuedAt int64 `json:"orig_iat"`
+	OrigIssuedAt int64  `json:"orig_iat"`
+	Stamp        string `json:"stp"`
 }
 
-// Issue returns a new token for id.
-func (j *JWT) Issue(_ context.Context, id Identity) (Token, error) {
-	return j.issue(id.UserID, time.Now())
+// CredentialStamp returns the current credential stamp of the user with
+// userID: a value that changes whenever the user's credentials do, such as
+// their password hash. A user who no longer exists is
+// errx.ErrUnauthenticated; any other error goes up as is.
+type CredentialStamp func(ctx context.Context, userID string) (string, error)
+
+// Issue returns a new token for id, whose credential stamp (see
+// CredentialStamp) is stamp. The token carries only a digest of stamp, keyed
+// with the signing key, never stamp itself.
+func (j *JWT) Issue(_ context.Context, id Identity, stamp string) (Token, error) {
+	return j.issue(id.UserID, j.digest(stamp), time.Now())
 }
 
-func (j *JWT) issue(userID string, login time.Time) (Token, error) {
+// digest returns the keyed digest of a credential stamp that tokens carry.
+func (j *JWT) digest(stamp string) string {
+	m := hmac.New(sha256.New, j.key)
+	m.Write([]byte("corekit credential stamp\x00" + stamp))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+func (j *JWT) issue(userID, stamp string, login time.Time) (Token, error) {
 	now := time.Now()
 	exp := now.Add(j.opts.TTL)
 	c := claims{
@@ -98,6 +118,7 @@ func (j *JWT) issue(userID string, login time.Time) (Token, error) {
 			ExpiresAt: jwt.NewNumericDate(exp),
 		},
 		OrigIssuedAt: login.Unix(),
+		Stamp:        stamp,
 	}
 	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(j.key)
 	if err != nil {
@@ -107,9 +128,12 @@ func (j *JWT) issue(userID string, login time.Time) (Token, error) {
 }
 
 // Refresh exchanges a valid token for a new one, valid for a full TTL
-// again, while the refresh window since its login lasts. An expired or
-// invalid token, or one past the window, is errx.ErrUnauthenticated.
-func (j *JWT) Refresh(_ context.Context, token string) (Token, error) {
+// again, while the refresh window since its login lasts and its user's
+// credentials, as current tells, have not changed since the login. An
+// expired or invalid token, one past the window, one whose user no longer
+// exists and one whose user's credential stamp changed are
+// errx.ErrUnauthenticated.
+func (j *JWT) Refresh(ctx context.Context, token string, current CredentialStamp) (Token, error) {
 	c, err := j.parse(token)
 	if err != nil {
 		return Token{}, err
@@ -118,7 +142,14 @@ func (j *JWT) Refresh(_ context.Context, token string) (Token, error) {
 	if time.Since(login) > j.opts.RefreshWindow {
 		return Token{}, errx.ErrUnauthenticated.Wrap(nil, "token past its refresh window")
 	}
-	return j.issue(c.Subject, login)
+	stamp, err := current(ctx, c.Subject)
+	if err != nil {
+		return Token{}, err
+	}
+	if !hmac.Equal([]byte(j.digest(stamp)), []byte(c.Stamp)) {
+		return Token{}, errx.ErrUnauthenticated.Wrap(nil, "credentials changed since the login")
+	}
+	return j.issue(c.Subject, c.Stamp, login)
 }
 
 // Authenticate returns the identity of the request's bearer token.

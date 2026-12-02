@@ -3,12 +3,15 @@ package auth_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,4 +101,52 @@ func TestWhatAStrategyLogsCarriesTheIdentityOnlyOnceVerified(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []string{"ctx", "request"}, vias, header)
 	}
+}
+
+func TestRefreshReconfirmsTheUsersCredentials(t *testing.T) {
+	j, err := auth.NewJWT(&auth.JWTOptions{Key: strings.Repeat("k", 32), TTL: time.Hour, RefreshWindow: time.Hour})
+	require.NoError(t, err)
+	ctx := context.Background()
+	const stamp = "$2a$10$the-password-hash-at-login"
+	tok, err := j.Issue(ctx, auth.Identity{UserID: "u-1"}, stamp)
+	require.NoError(t, err)
+	assert.NotContains(t, tok.Value, "the-password-hash", "the token carries only a keyed digest")
+	assert.NotContains(t, decodeJWTPayload(t, tok.Value), "the-password-hash")
+	stampIs := func(s string, err error) auth.CredentialStamp {
+		return func(_ context.Context, userID string) (string, error) {
+			assert.Equal(t, "u-1", userID)
+			return s, err
+		}
+	}
+
+	t.Run("unchanged", func(t *testing.T) {
+		next, err := j.Refresh(ctx, tok.Value, stampIs(stamp, nil))
+		require.NoError(t, err)
+		_, err = j.Refresh(ctx, next.Value, stampIs(stamp, nil))
+		assert.NoError(t, err, "the refreshed token carries the stamp on")
+	})
+	t.Run("changed", func(t *testing.T) {
+		_, err := j.Refresh(ctx, tok.Value, stampIs("$2a$10$a-new-password-hash", nil))
+		assert.ErrorIs(t, err, errx.ErrUnauthenticated)
+	})
+	t.Run("user gone", func(t *testing.T) {
+		_, err := j.Refresh(ctx, tok.Value, stampIs("", errx.ErrUnauthenticated.Wrap(nil, "no such user")))
+		assert.ErrorIs(t, err, errx.ErrUnauthenticated)
+	})
+	t.Run("cannot tell", func(t *testing.T) {
+		down := errors.New("database down")
+		_, err := j.Refresh(ctx, tok.Value, stampIs("", down))
+		assert.ErrorIs(t, err, down)
+		assert.NotErrorIs(t, err, errx.ErrUnauthenticated)
+	})
+}
+
+// decodeJWTPayload returns the decoded claims part of tok.
+func decodeJWTPayload(t *testing.T, tok string) string {
+	t.Helper()
+	parts := strings.Split(tok, ".")
+	require.Len(t, parts, 3)
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	return string(b)
 }

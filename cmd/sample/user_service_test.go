@@ -138,3 +138,28 @@ func TestServiceRejectsPasswordsBcryptCannotTake(t *testing.T) {
 
 	assert.Equal(t, errx.ErrBind, errx.Translate(err))
 }
+
+func TestServiceCredentialStampFollowsThePassword(t *testing.T) {
+	svc := newFakeUserService(newFakeSecretStore())
+	ctx := context.Background()
+	ada, err := svc.Create(ctx, CreateUser{Name: "ada", Password: "correct horse"})
+	require.NoError(t, err)
+	bob, err := svc.Create(ctx, CreateUser{Name: "bob"})
+	require.NoError(t, err)
+
+	_, atLogin, err := svc.Login(ctx, ada.ID, "correct horse")
+	require.NoError(t, err)
+	now, err := svc.CredentialStamp(ctx, ada.ID)
+	require.NoError(t, err)
+	assert.Equal(t, atLogin, now, "unchanged while the password is")
+
+	require.NoError(t, svc.credentials.SetPasswordHash(ctx, ada.ID, dummyPasswordHash))
+	now, err = svc.CredentialStamp(ctx, ada.ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, atLogin, now, "changed with the password")
+
+	for _, id := range []string{bob.ID, "42"} {
+		_, err := svc.CredentialStamp(ctx, id)
+		assert.ErrorIs(t, err, errx.ErrUnauthenticated, "no password, or no such user")
+	}
+}
