@@ -54,6 +54,7 @@ func request(t *testing.T, method, url, body string, header ...string) testkit.R
 }
 
 func TestListReturnsItemsAndTotalInTheSuccessEnvelope(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	r := request(t, http.MethodGet, base+"/users", "")
@@ -68,6 +69,7 @@ func TestListReturnsItemsAndTotalInTheSuccessEnvelope(t *testing.T) {
 }
 
 func TestRegisteredErrorAnswersWithItsCodeMessageAndStatus(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	r := request(t, http.MethodGet, base+"/users/42", "")
@@ -80,6 +82,7 @@ func TestRegisteredErrorAnswersWithItsCodeMessageAndStatus(t *testing.T) {
 }
 
 func TestCreatedUserIsListedAndFetched(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	created := request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
@@ -97,6 +100,7 @@ func TestCreatedUserIsListedAndFetched(t *testing.T) {
 }
 
 func TestBindFailureAnswersWithTheBindErrorEnvelope(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for name, body := range map[string]string{"missing field": `{}`, "malformed": `{"name":`, "wrong type": `{"name": 7}`} {
@@ -113,6 +117,7 @@ func TestBindFailureAnswersWithTheBindErrorEnvelope(t *testing.T) {
 }
 
 func TestUnmatchedRouteAnswersWithTheFailureEnvelope(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for _, tt := range []struct {
@@ -139,6 +144,7 @@ func TestUnmatchedRouteAnswersWithTheFailureEnvelope(t *testing.T) {
 var demoRoutes = []string{"SAMPLE_DEMO_ROUTES=true"}
 
 func TestUnregisteredErrorAnswersAsInternalWithoutDetails(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, demoRoutes)
 
 	r := request(t, http.MethodGet, base+"/demo/error", "")
@@ -155,6 +161,7 @@ func TestUnregisteredErrorAnswersAsInternalWithoutDetails(t *testing.T) {
 }
 
 func TestPanicAnswersWithTheInternalErrorEnvelope(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, demoRoutes)
 
 	r := request(t, http.MethodGet, base+"/demo/panic", "")
@@ -187,6 +194,7 @@ func TestPanicAnswersWithTheInternalErrorEnvelope(t *testing.T) {
 }
 
 func TestDemoRoutesAreOffByDefault(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	r := request(t, http.MethodGet, base+"/demo/panic", "")
@@ -219,6 +227,7 @@ func requestLogs(t *testing.T, s *serving, traceID string, msg ...string) []logL
 }
 
 func TestUpstreamTraceparentIsContinued(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, nil)
 	const upstream = "4bf92f3577b34da6a3ce929d0e0e4736"
 
@@ -241,6 +250,7 @@ func TestUpstreamTraceparentIsContinued(t *testing.T) {
 }
 
 func TestEveryRequestGetsItsOwnTraceIDWithoutTraceparent(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, nil)
 
 	seen := map[string]bool{}
@@ -260,6 +270,7 @@ func TestEveryRequestGetsItsOwnTraceIDWithoutTraceparent(t *testing.T) {
 }
 
 func TestNoSeparateRequestID(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, nil)
 
 	r := request(t, http.MethodGet, base+"/users", "")
@@ -274,6 +285,7 @@ func TestNoSeparateRequestID(t *testing.T) {
 }
 
 func TestStopFinishesRequestsInFlight(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, demoRoutes)
 	type answer struct {
 		Status int
@@ -308,6 +320,7 @@ func TestStopFinishesRequestsInFlight(t *testing.T) {
 }
 
 func TestInvalidHTTPOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -329,6 +342,7 @@ func TestInvalidHTTPOptionsAreRejected(t *testing.T) {
 }
 
 func TestServesHTTPSWhenTLSFilesAreSet(t *testing.T) {
+	t.Parallel()
 	certFile, keyFile, pool := selfSignedCert(t)
 	s := startServe(t, nil, "--http.tls.cert_file="+certFile, "--http.tls.key_file="+keyFile)
 	l := s.waitFor(t, "http server listening", "")
@@ -386,6 +400,7 @@ func selfSignedCert(t *testing.T) (certFile, keyFile string, pool *x509.CertPool
 }
 
 func TestStdoutHoldsOnlyJSONLogLines(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, nil)
 	r := request(t, http.MethodGet, base+"/users", "")
 	requestLogs(t, s, r.Body.TraceID)
@@ -415,6 +430,7 @@ func firstResponse(t *testing.T, url string) (*http.Response, string) {
 }
 
 func TestPathsGinWouldRedirectAnswerWithTheNotFoundEnvelope(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, nil)
 
 	for _, path := range []string{"/users/", "/USERS", "//users", "/users/../users/"} {
@@ -434,6 +450,7 @@ func TestPathsGinWouldRedirectAnswerWithTheNotFoundEnvelope(t *testing.T) {
 }
 
 func TestJSONBodyMustBeOneCompleteDocument(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for _, body := range []string{`{"name":"Ada"} xyz`, `{"name":"Ada"}{"name":"Bob"}`, `{"name":"Ada"} {`} {
@@ -453,6 +470,7 @@ func TestJSONBodyMustBeOneCompleteDocument(t *testing.T) {
 }
 
 func TestJSONBodyWithAnotherContentTypeAnswersUnsupportedMediaType(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	r := request(t, http.MethodPost, base+"/users", `{"name":"Ada"}`, "Content-Type", "application/x-www-form-urlencoded")
@@ -467,6 +485,7 @@ func TestJSONBodyWithAnotherContentTypeAnswersUnsupportedMediaType(t *testing.T)
 }
 
 func TestJSONContentTypeWithACharsetOrInAnyCaseIsAccepted(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for _, ct := range []string{"application/json; charset=utf-8", "Application/JSON"} {
@@ -479,6 +498,7 @@ func TestJSONContentTypeWithACharsetOrInAnyCaseIsAccepted(t *testing.T) {
 }
 
 func TestJSONRouteWithoutABodyIsABindFailure(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil)
 
 	for name, header := range map[string][]string{"no content type": nil, "form content type": {"Content-Type", "application/x-www-form-urlencoded"}} {
@@ -492,6 +512,7 @@ func TestJSONRouteWithoutABodyIsABindFailure(t *testing.T) {
 }
 
 func TestFailureAfterTheResponseIsWrittenOnlyLogs(t *testing.T) {
+	t.Parallel()
 	s, base := startHTTP(t, demoRoutes)
 
 	for mode, msg := range map[string]string{"error": "request failed", "panic": "panic recovered"} {
@@ -518,6 +539,7 @@ func TestFailureAfterTheResponseIsWrittenOnlyLogs(t *testing.T) {
 }
 
 func TestClientDisconnectIsNotAnInternalError(t *testing.T) {
+	t.Parallel()
 	s, base, admin := startBoth(t, demoRoutes)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

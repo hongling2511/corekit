@@ -21,12 +21,15 @@ import (
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
 	"github.com/hongling2511/corekit/redisx"
+	"github.com/hongling2511/corekit/worker"
 )
 
 // `serve` runs the management server, the HTTP server and, after them, a
 // placeholder component; the users live in the database db.dsn names.
-// With redis.addr set, user reads go through a Redis cache and /readyz
-// checks Redis. Environment variables read by serve alone make the
+// With redis.addr set, user reads go through a Redis cache, /readyz
+// checks Redis and the task routes queue tasks there; with_worker also
+// runs the task worker, before the HTTP server, and with_cron the
+// scheduler, after it. Environment variables read by serve alone make the
 // placeholder demonstrate the shutdown behaviour and add demo readiness
 // checks; they are not configuration keys.
 const (
@@ -78,6 +81,9 @@ func serveCommand(opts *Options) app.Command {
 		Name:  "serve",
 		Short: "Run the service until SIGINT or SIGTERM",
 		Run: func(ctx context.Context) error {
+			if opts.WithWorker && opts.Redis.Addr == "" {
+				return errNoRedis
+			}
 			second, err := demoPlaceholder("second")
 			if err != nil {
 				return err
@@ -101,16 +107,21 @@ func serveCommand(opts *Options) app.Command {
 			tx := db.NewTxManager(database)
 			dbUsers := newUserDBStore(tx)
 			var store userStore = dbUsers
-			var cache *redis.Client
+			// One Redis client, one connection pool, for the process: the cache,
+			// the task queue and the readiness check borrow it.
+			var rdb *redis.Client
 			if opts.Redis.Addr != "" {
-				cache = redisx.New(&opts.Redis, tracer)
-				defer func() { _ = cache.Close() }()
-				store = newCachedUserStore(store, cache)
+				rdb = redisx.New(&opts.Redis, tracer)
+				store = newCachedUserStore(store, rdb)
 			}
 			secretStore := newSecretDBStore(tx)
 			userSvc := newUserService(tx, store, dbUsers, secretStore)
 			users := &userHandler{svc: userSvc}
 			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
+			var tasks *taskHandler
+			if rdb != nil {
+				tasks = &taskHandler{users: userSvc, queue: worker.NewClient(&opts.Worker, rdb, tracer)}
+			}
 			// Authentication, and the routes that hand out tokens, only with
 			// the auth middleware: Options.Validate then ensured the key.
 			var logins *authHandler
@@ -139,8 +150,14 @@ func serveCommand(opts *Options) app.Command {
 				}
 				users.routes(r)
 				secrets.routes(r)
+				if tasks != nil {
+					tasks.routes(r)
+				}
 				if demo {
 					addDemoRoutes(r)
+					if tasks != nil {
+						tasks.addDemoTaskRoute(r)
+					}
 				}
 			}, optional...)
 			// The tracer and the management server start first and stop last:
@@ -148,16 +165,36 @@ func serveCommand(opts *Options) app.Command {
 			// spans are flushed after them, all within shutdown.timeout.
 			admin := obs.NewAdmin(&opts.Admin, metrics)
 			admin.AddReadinessCheck("db", func(ctx context.Context) error { return db.Ping(ctx, database) })
-			if cache != nil {
-				admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, cache) })
+			if rdb != nil {
+				admin.AddReadinessCheck("redis", func(ctx context.Context) error { return redisx.Ping(ctx, rdb) })
 			}
 			for _, c := range checks {
 				admin.AddReadinessCheck(c.name, c.check)
 			}
+			components := []app.Component{tracer, admin}
+			if opts.WithWorker {
+				// The worker starts before the HTTP server and stops after it:
+				// the tasks its last requests queue can still run.
+				components = append(components, newWorker(opts, rdb, tracer, metrics, demo))
+			}
+			components = append(components, server)
+			if opts.WithCron {
+				scheduler, err := newScheduler(opts, rdb, tracer, metrics, tx)
+				if err != nil {
+					return err
+				}
+				components = append(components, scheduler)
+			}
 			// The drain runs last so it stops first: /readyz fails at once and
 			// the others keep serving through the drain window.
-			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, tracer, admin, server, second, admin.Drain(opts.Shutdown.DrainWindow)); err != nil {
-				return err // the connections go with the process
+			components = append(components, second, admin.Drain(opts.Shutdown.DrainWindow))
+			if err := app.RunComponents(ctx, opts.Shutdown.Timeout, components...); err != nil {
+				// The connections go with the process: a worker or job run
+				// given up at the timeout may still be using the Redis client.
+				return err
+			}
+			if rdb != nil {
+				_ = rdb.Close() // every component borrowing it has stopped
 			}
 			// After a clean stop no statement is in flight: Close returns at once.
 			return db.Close(context.WithoutCancel(ctx), database)

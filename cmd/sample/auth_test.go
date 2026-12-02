@@ -47,8 +47,8 @@ func startAuthOn(t *testing.T, args ...string) (s *serving, open, base, dsn stri
 	return s, open, base, dsn
 }
 
-// createUser creates a user named name with password and returns it.
-func createUser(t *testing.T, base, name, password string, header ...string) user {
+// createUserWithPassword creates a user named name with password and returns it.
+func createUserWithPassword(t *testing.T, base, name, password string, header ...string) user {
 	t.Helper()
 	var u user
 	require.True(t, testkit.AssertOK(t, request(t, http.MethodPost, base+"/users", `{"name": "`+name+`", "password": "`+password+`"}`, header...), &u))
@@ -67,9 +67,10 @@ func login(t *testing.T, base, userID, password string) token {
 func bearer(tok token) []string { return []string{"Authorization", "Bearer " + tok.Token} }
 
 func TestLoginTokenLetsTheServiceKnowTheCurrentUser(t *testing.T) {
+	t.Parallel()
 	_, open, base := startAuth(t)
-	ada := createUser(t, open, "ada", "correct horse")
-	createUser(t, open, "bob", "battery staple")
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
+	createUserWithPassword(t, open, "bob", "battery staple")
 
 	tok := login(t, base, ada.ID, "correct horse")
 	var me user
@@ -86,8 +87,9 @@ func assertUnauthenticated(t *testing.T, r testkit.Response) {
 }
 
 func TestProtectedRoutesRejectRequestsWithoutValidCredentials(t *testing.T) {
+	t.Parallel()
 	_, open, base := startAuth(t, "--auth.jwt.ttl=1s")
-	ada := createUser(t, open, "ada", "correct horse")
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
 	expired := login(t, base, ada.ID, "correct horse")
 	time.Sleep(2100 * time.Millisecond) // past the 1s TTL, in whole seconds
 	// Signed with the server's key but valid for an hour, unlike the server's own 1s tokens.
@@ -119,9 +121,10 @@ func TestProtectedRoutesRejectRequestsWithoutValidCredentials(t *testing.T) {
 }
 
 func TestLoginRejectsWrongCredentials(t *testing.T) {
+	t.Parallel()
 	_, open, base := startAuth(t)
-	ada := createUser(t, open, "ada", "correct horse")
-	nopass := createUser(t, open, "bob", "")
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
+	nopass := createUserWithPassword(t, open, "bob", "")
 
 	for name, body := range map[string]string{
 		"wrong password":        `{"user_id": "` + ada.ID + `", "password": "wrong"}`,
@@ -156,8 +159,9 @@ func refresh(t *testing.T, base string, tok token) testkit.Response {
 }
 
 func TestRefreshIssuesANewTokenBeforeExpiry(t *testing.T) {
-	_, open, base := startAuth(t, "--auth.jwt.ttl=3s")
-	ada := createUser(t, open, "ada", "correct horse")
+	t.Parallel()
+	_, open, base := startAuth(t)
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
 	first := login(t, base, ada.ID, "correct horse")
 	time.Sleep(1100 * time.Millisecond) // a later second, so the new token differs
 
@@ -176,9 +180,10 @@ func TestRefreshIssuesANewTokenBeforeExpiry(t *testing.T) {
 }
 
 func TestRefreshRejectsExpiredInvalidAndTooOldTokens(t *testing.T) {
+	t.Parallel()
 	t.Run("expired or invalid", func(t *testing.T) {
 		_, open, base := startAuth(t, "--auth.jwt.ttl=1s")
-		ada := createUser(t, open, "ada", "correct horse")
+		ada := createUserWithPassword(t, open, "ada", "correct horse")
 		expired := login(t, base, ada.ID, "correct horse")
 		time.Sleep(2100 * time.Millisecond)
 
@@ -187,7 +192,7 @@ func TestRefreshRejectsExpiredInvalidAndTooOldTokens(t *testing.T) {
 	})
 	t.Run("past the refresh window", func(t *testing.T) {
 		_, open, base := startAuth(t, "--auth.jwt.ttl=1h", "--auth.jwt.refresh_window=1s")
-		ada := createUser(t, open, "ada", "correct horse")
+		ada := createUserWithPassword(t, open, "ada", "correct horse")
 		tok := login(t, base, ada.ID, "correct horse")
 		time.Sleep(2100 * time.Millisecond)
 
@@ -197,9 +202,10 @@ func TestRefreshRejectsExpiredInvalidAndTooOldTokens(t *testing.T) {
 }
 
 func TestRefreshReconfirmsTheUser(t *testing.T) {
+	t.Parallel()
 	t.Run("deleted since the login", func(t *testing.T) {
 		_, open, base := startAuth(t)
-		ada := createUser(t, open, "ada", "correct horse")
+		ada := createUserWithPassword(t, open, "ada", "correct horse")
 		tok := login(t, base, ada.ID, "correct horse")
 		testkit.AssertOK(t, refresh(t, base, tok), nil) // refreshable until then
 
@@ -209,7 +215,7 @@ func TestRefreshReconfirmsTheUser(t *testing.T) {
 	})
 	t.Run("password changed since the login", func(t *testing.T) {
 		_, open, base, dsn := startAuthOn(t)
-		ada := createUser(t, open, "ada", "correct horse")
+		ada := createUserWithPassword(t, open, "ada", "correct horse")
 		tok := login(t, base, ada.ID, "correct horse")
 		testkit.AssertOK(t, refresh(t, base, tok), nil) // refreshable until then
 
@@ -223,6 +229,7 @@ func TestRefreshReconfirmsTheUser(t *testing.T) {
 }
 
 func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		strategy          string
 		basicOK, bearerOK bool
@@ -233,7 +240,7 @@ func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
 	} {
 		t.Run(tt.strategy, func(t *testing.T) {
 			_, open, base := startAuth(t, "--auth.strategy="+tt.strategy)
-			ada := createUser(t, open, "ada", "correct horse")
+			ada := createUserWithPassword(t, open, "ada", "correct horse")
 			tok := login(t, base, ada.ID, "correct horse")
 
 			for scheme, h := range map[string]struct {
@@ -257,6 +264,7 @@ func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
 }
 
 func TestUnknownStrategyFailsStartupValidationNamingIt(t *testing.T) {
+	t.Parallel()
 	for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"version"}, {"config", "print"}} {
 		t.Run(command[0], func(t *testing.T) {
 			r := run(t, nil, append(command, "--auth.strategy=bogus")...)
@@ -269,8 +277,9 @@ func TestUnknownStrategyFailsStartupValidationNamingIt(t *testing.T) {
 }
 
 func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
+	t.Parallel()
 	s, open, base := startAuth(t, "--log.level=debug") // debug: the store's SQL is logged too
-	ada := createUser(t, open, "ada", "correct horse")
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
 	tok := login(t, base, ada.ID, "correct horse")
 
 	// Basic checks the password with a query of its own, before the user is known.
@@ -313,6 +322,7 @@ func userIDOf(t *testing.T, l logLine) string {
 }
 
 func TestRequestCredentialsNeverReachTheLog(t *testing.T) {
+	t.Parallel()
 	s, _, base := startAuth(t)
 	const marker = "SeCrEtMaRkEr0123456789" // a token sent without its scheme, or a scheme that is one
 	basic := basicAuth(marker, marker)[1]   // a failed Basic login: neither the user nor the password is logged
@@ -328,12 +338,13 @@ func TestRequestCredentialsNeverReachTheLog(t *testing.T) {
 }
 
 func TestPasswordsAreStoredOnlyAsHashes(t *testing.T) {
+	t.Parallel()
 	forEachDriver(t, func(t *testing.T, d *driver) {
 		dsn := d.migratedDatabase(t)
 		_, open := startHTTPOn(t, dsn, nil, d.args(dsn)...)
 		_, base := startHTTPOn(t, dsn, nil, append(d.args(dsn), authArgs...)...)
 		const password = "correct horse"
-		ada := createUser(t, open, "ada", password)
+		ada := createUserWithPassword(t, open, "ada", password)
 
 		stored := d.query(t, dsn, "SELECT password_hash FROM users WHERE id = "+ada.ID)
 
@@ -349,6 +360,7 @@ func TestPasswordsAreStoredOnlyAsHashes(t *testing.T) {
 }
 
 func TestJWTKeyIsASecretAndChecked(t *testing.T) {
+	t.Parallel()
 	t.Run("redacted when printed", func(t *testing.T) {
 		got := printedConfig(t, nil, "--auth.jwt.key="+testJWTKey)
 
@@ -376,8 +388,8 @@ func TestJWTKeyIsASecretAndChecked(t *testing.T) {
 		}
 	})
 	t.Run("not needed without auth", func(t *testing.T) {
-		_, base := startHTTP(t, nil)                // no key, no auth middleware
-		createUser(t, base, "ada", "correct horse") // serving, unauthenticated
+		_, base := startHTTP(t, nil)                            // no key, no auth middleware
+		createUserWithPassword(t, base, "ada", "correct horse") // serving, unauthenticated
 		assert.Equal(t, http.StatusNotFound, request(t, http.MethodPost, base+"/login", `{"user_id": "1", "password": "x"}`).Status, "no login without auth")
 	})
 	for _, tt := range []struct{ arg, want string }{
@@ -413,4 +425,42 @@ func count(ss []string, s string) int {
 		}
 	}
 	return n
+}
+
+func TestAuthCoexistsWithTheWorkerAndTheScheduler(t *testing.T) {
+	t.Parallel()
+	t.Run("every role needs the key once auth is enabled", func(t *testing.T) {
+		for _, command := range [][]string{
+			{"worker", "--redis.addr=127.0.0.1:1"},
+			{"cron", "--redis.addr=127.0.0.1:1", "--db.dsn=u:p@tcp(127.0.0.1:1)/none"},
+			{"serve", "--with_worker", "--with_cron", "--redis.addr=127.0.0.1:1", "--db.dsn=u:p@tcp(127.0.0.1:1)/none"},
+		} {
+			r := run(t, nil, append(command, "--middleware.enabled=auth")...)
+
+			assert.NotEqual(t, 0, r.code, command)
+			assert.Contains(t, r.stderr, "invalid config: auth.jwt.key: must be set when middleware.enabled includes auth", command)
+			assert.Empty(t, r.stdout, command)
+		}
+	})
+	t.Run("serve runs them with auth on", func(t *testing.T) {
+		srv := testkit.StartRedis(t.Context(), t)
+		dsn := migratedDatabase(t)
+		_, open := startHTTPOn(t, dsn, nil)
+		ada := createUserWithPassword(t, open, "ada", "correct horse")
+		args := append(slices.Clone(authArgs), "--redis.addr="+srv.Addr(), "--with_worker", "--with_cron", "--config", everySecond(t, "cleanup_expired_secrets"))
+		s, base := startHTTPOn(t, dsn, nil, args...)
+
+		assertUnauthenticated(t, request(t, http.MethodPost, base+"/users/"+ada.ID+"/welcome", ""))
+		tok := login(t, base, ada.ID, "correct horse")
+		testkit.AssertOK(t, request(t, http.MethodPost, base+"/users/"+ada.ID+"/welcome", "", bearer(tok)...), nil)
+
+		assert.Equal(t, ada.ID, taskLog(t, s.waitFor(t, "welcome message sent", "")).User)
+		assert.Equal(t, "ok", s.waitJob(t, "cron job finished", "cleanup_expired_secrets").String("result"))
+	})
+	t.Run("the worker and cron subcommands start with auth on", func(t *testing.T) {
+		srv := testkit.StartRedis(t.Context(), t)
+		startWorker(t, srv, nil, authArgs...)
+		c := startCron(t, srv.Addr(), nil, append(slices.Clone(authArgs), "--config", everySecond(t, "cleanup_expired_secrets"))...)
+		assert.Equal(t, "ok", c.waitJob(t, "cron job finished", "cleanup_expired_secrets").String("result"))
+	})
 }

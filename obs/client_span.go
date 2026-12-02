@@ -24,3 +24,9 @@ func (t *Tracer) StartClientSpan(ctx context.Context, name string) (context.Cont
 		span.End()
 	}
 }
+
+// HasSpan reports whether ctx carries a span, such as a request's or a
+// task's.
+func (t *Tracer) HasSpan(ctx context.Context) bool {
+	return trace.SpanContextFromContext(ctx).IsValid()
+}
