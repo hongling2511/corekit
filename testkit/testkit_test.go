@@ -3,6 +3,7 @@ package testkit_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -414,4 +416,100 @@ func TestProgram(t *testing.T) {
 // outcome returns go test output without timings or "(cached)".
 func outcome(out string) string {
 	return regexp.MustCompile(`\t\(cached\)|\t[0-9.]+s| \([0-9.]+s\)`).ReplaceAllString(out, "")
+}
+
+// fakeServer is a server Shared can hold, counting its terminations. The
+// first failTerminations of them fail.
+type fakeServer struct{ terminated, failTerminations int }
+
+func (s *fakeServer) Terminate(context.Context) error {
+	s.terminated++
+	if s.terminated <= s.failTerminations {
+		return errors.New("terminate failed")
+	}
+	return nil
+}
+
+func TestSharedStartsTheServerOnceAndTerminatesItOnce(t *testing.T) {
+	started := 0
+	srv := &fakeServer{}
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		started++
+		return srv, nil
+	})
+
+	assert.Same(t, srv, shared.Get(t.Context(), t))
+	assert.Same(t, srv, shared.Get(t.Context(), t))
+	assert.Equal(t, 1, started)
+
+	require.NoError(t, shared.Terminate(context.Background()))
+	require.NoError(t, shared.Terminate(context.Background()))
+	assert.Equal(t, 1, srv.terminated)
+}
+
+func TestSharedFailsEveryTestOnceTheServerFailedToStart(t *testing.T) {
+	started := 0
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		started++
+		return nil, errors.New("no Docker")
+	})
+
+	assert.True(t, record(t, func(tb testing.TB) { shared.Get(t.Context(), tb) }))
+	assert.True(t, record(t, func(tb testing.TB) { shared.Get(t.Context(), tb) }))
+	assert.Equal(t, 1, started, "not started again")
+	require.NoError(t, shared.Terminate(context.Background()), "nothing to terminate")
+}
+
+func TestSharedTerminatesNothingWhenNeverUsed(t *testing.T) {
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		t.Fatal("started")
+		return nil, nil
+	})
+
+	require.NoError(t, shared.Terminate(context.Background()))
+}
+
+func TestSharedGetGivesUpAtItsContextWhileAnotherTestStartsTheServer(t *testing.T) {
+	var started atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := &fakeServer{}
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) {
+		started.Add(1)
+		close(entered)
+		<-release
+		return srv, nil
+	})
+	first := make(chan *fakeServer, 1)
+	go func() { first <- shared.Get(t.Context(), t) }()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	failed := make(chan bool, 1)
+	go func() { failed <- record(t, func(tb testing.TB) { shared.Get(ctx, tb) }) }()
+	select {
+	case f := <-failed:
+		assert.True(t, f, "fails once its context is done")
+		assert.Less(t, time.Since(began), 2*time.Second)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("Get still waits for the other test's start after its context is done")
+	}
+
+	close(release)
+	assert.Same(t, srv, <-first)
+	assert.Same(t, srv, shared.Get(t.Context(), t), "a later test gets the same server")
+	assert.Equal(t, int32(1), started.Load())
+}
+
+func TestSharedTerminateCanBeRetriedAfterAFailure(t *testing.T) {
+	srv := &fakeServer{failTerminations: 1}
+	shared := testkit.NewShared(func(context.Context) (*fakeServer, error) { return srv, nil })
+	shared.Get(t.Context(), t)
+
+	require.Error(t, shared.Terminate(context.Background()))
+	require.NoError(t, shared.Terminate(context.Background()), "tried again")
+	require.NoError(t, shared.Terminate(context.Background()), "nothing left to terminate")
+	assert.Equal(t, 2, srv.terminated)
 }

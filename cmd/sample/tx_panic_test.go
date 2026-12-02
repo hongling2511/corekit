@@ -63,18 +63,12 @@ func (b *syncBuffer) String() string {
 // panics once: the panic in the middle of creating a user is answered as
 // an internal error, and the user's insert is rolled back.
 func TestAPanicInTheMiddleOfCreatingAUserRollsItBack(t *testing.T) {
-	for _, d := range []struct {
-		driver, sqlDriver string
-		start             func(context.Context) (dbServer, error)
-	}{
-		{"mysql", "mysql", func(ctx context.Context) (dbServer, error) { return testkit.StartMySQL(ctx) }},
-		{"postgres", "pgx", func(ctx context.Context) (dbServer, error) { return testkit.StartPostgres(ctx) }},
+	for _, d := range []struct{ driver, sqlDriver string }{
+		{"mysql", "mysql"},
+		{"postgres", "pgx"},
 	} {
 		t.Run(d.driver, func(t *testing.T) {
-			ctx := context.Background()
-			srv, err := d.start(ctx)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = srv.Terminate(ctx) })
+			srv := DBServers[d.driver].Get(t.Context(), t)
 			testAPanicInTheMiddleOfCreatingAUserRollsItBack(t, d.driver, d.sqlDriver, srv.NewDatabase(t.Context(), t))
 		})
 	}

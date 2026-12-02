@@ -12,6 +12,7 @@ import (
 )
 
 func TestUnregisteredMiddlewareFailsStartupValidationNamingIt(t *testing.T) {
+	t.Parallel()
 	// The fixed chain is not configurable: its names are not optional middlewares either.
 	for _, name := range []string{"bogus", "recovery"} {
 		for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"version"}, {"config", "print"}} {
@@ -27,6 +28,7 @@ func TestUnregisteredMiddlewareFailsStartupValidationNamingIt(t *testing.T) {
 }
 
 func TestRegisteredMiddlewareNamesPassStartupValidation(t *testing.T) {
+	t.Parallel()
 	for _, command := range [][]string{{"version"}, {"config", "print"}} {
 		r := run(t, nil, append(command, "--middleware.enabled=cors,timeout,ratelimit,served_by")...)
 
@@ -35,6 +37,7 @@ func TestRegisteredMiddlewareNamesPassStartupValidation(t *testing.T) {
 }
 
 func TestCORSIsAppliedOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
 	const origin = "https://app.example"
 	t.Run("off by default", func(t *testing.T) {
 		_, base := startHTTP(t, nil)
@@ -109,6 +112,7 @@ func TestTimeoutAnswersWithTheTimeoutEnvelope(t *testing.T) {
 }
 
 func TestRegisteredInternalErrorAfterTheDeadlineKeepsItsCode(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, demoRoutes, "--middleware.enabled=timeout", "--middleware.timeout.duration=50ms")
 
 	// The handler chooses errx.ErrInternal itself, with the deadline error as its cause.
@@ -120,6 +124,7 @@ func TestRegisteredInternalErrorAfterTheDeadlineKeepsItsCode(t *testing.T) {
 }
 
 func TestTimeoutIsOffByDefault(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, demoRoutes)
 
 	r := request(t, http.MethodGet, base+"/demo/slow?wait=300ms", "")
@@ -128,6 +133,7 @@ func TestTimeoutIsOffByDefault(t *testing.T) {
 }
 
 func TestRateLimitAnswersWithTheTooManyRequestsEnvelope(t *testing.T) {
+	t.Parallel()
 	// A bucket of 2 that refills one request every ~17 minutes.
 	s, base := startHTTP(t, nil, "--middleware.enabled=ratelimit",
 		"--middleware.ratelimit.rate=0.001", "--middleware.ratelimit.burst=2")
@@ -148,6 +154,7 @@ func TestRateLimitAnswersWithTheTooManyRequestsEnvelope(t *testing.T) {
 }
 
 func TestRateLimitIsOffByDefault(t *testing.T) {
+	t.Parallel()
 	_, base := startHTTP(t, nil, "--middleware.ratelimit.rate=0.001", "--middleware.ratelimit.burst=1")
 
 	for range 3 {
@@ -156,6 +163,7 @@ func TestRateLimitIsOffByDefault(t *testing.T) {
 }
 
 func TestBusinessMiddlewareRegistersLikeTheBuiltIns(t *testing.T) {
+	t.Parallel()
 	t.Run("off by default", func(t *testing.T) {
 		_, base := startHTTP(t, nil)
 
@@ -169,6 +177,7 @@ func TestBusinessMiddlewareRegistersLikeTheBuiltIns(t *testing.T) {
 }
 
 func TestMiddlewaresAreEnabledFromTheConfigFile(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "sample.yaml")
 	require.NoError(t, os.WriteFile(file, []byte(`middleware:
   enabled: [served_by, ratelimit]
@@ -187,6 +196,7 @@ func TestMiddlewaresAreEnabledFromTheConfigFile(t *testing.T) {
 }
 
 func TestInvalidMiddlewareOptionsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -208,6 +218,7 @@ func TestInvalidMiddlewareOptionsAreRejected(t *testing.T) {
 }
 
 func TestNonFiniteRateLimitRateIsRejected(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []string{"+Inf", "NaN", "-Inf"} {
 		for _, command := range [][]string{{"serve", "--http.addr=127.0.0.1:0"}, {"config", "print"}} {
 			t.Run(rate+" "+strings.Join(command, " "), func(t *testing.T) {

@@ -3,6 +3,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sample "github.com/hongling2511/corekit/cmd/sample"
 	"github.com/hongling2511/corekit/testkit"
 )
 
@@ -27,11 +29,22 @@ func sampleBinary(t *testing.T) string {
 	return binaries.Build(t.Context(), t, ".")
 }
 
+// TestMain terminates the database servers the tests share
+// (sample.DBServers) once they have run.
+//
+// The tests run in parallel (t.Parallel), each on a database and sample
+// process of its own, except those that run alone, before the parallel
+// ones:
+//   - those that hold the sample to a time bound (a readiness or request
+//     timeout, a drain window, a shutdown deadline), so load does not
+//     break the bound;
+//   - those that stop a server to simulate an outage, so no container
+//     another test starts meanwhile takes over its freed port.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	for _, d := range drivers {
-		if d.server != nil {
-			_ = d.server.Terminate(context.Background())
+	for driver, s := range sample.DBServers {
+		if err := s.Terminate(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "terminate the shared %s server: %v\n", driver, err)
 		}
 	}
 	_ = binaries.Close(context.Background())
@@ -51,6 +64,7 @@ func run(t *testing.T, env []string, args ...string) result {
 }
 
 func TestVersionPrintsEmbeddedBuildInfo(t *testing.T) {
+	t.Parallel()
 	r := run(t, nil, "version")
 
 	require.Equal(t, 0, r.code, r.stderr)
@@ -106,6 +120,7 @@ func printedConfig(t *testing.T, env []string, args ...string) map[string]any {
 }
 
 func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
+	t.Parallel()
 	got := printedConfig(t, nil)
 
 	assert.Equal(t, map[string]any{
@@ -166,6 +181,7 @@ func writeConfig(t *testing.T, body string) string {
 }
 
 func TestConfigPrintMapField(t *testing.T) {
+	t.Parallel()
 	t.Run("explicit null exits non-zero naming the key", func(t *testing.T) {
 		r := run(t, nil, "config", "print", "--config", writeConfig(t, "labels: null\n"))
 
@@ -192,6 +208,7 @@ func TestConfigPrintMapField(t *testing.T) {
 }
 
 func TestOpsCommandsLogStartupToStderr(t *testing.T) {
+	t.Parallel()
 	// Operations subcommands keep stdout for their result, whatever
 	// log.output says, so scripts can parse it.
 	for _, output := range []string{"stdout", "stderr"} {
@@ -218,6 +235,7 @@ func TestOpsCommandsLogStartupToStderr(t *testing.T) {
 }
 
 func TestConfigPrecedence(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "sample.yaml")
 	require.NoError(t, os.WriteFile(file, []byte("log:\n  level: warn\n"), 0o600))
 	tests := []struct {
@@ -242,6 +260,7 @@ func TestConfigPrecedence(t *testing.T) {
 }
 
 func TestInvalidConfigExitsNonZeroNamingTheKey(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		desc string
 		env  []string
@@ -266,6 +285,7 @@ func TestInvalidConfigExitsNonZeroNamingTheKey(t *testing.T) {
 // The options object forwards nothing to its blocks; the start-up pipeline
 // validates each of them.
 func TestEveryOptionsBlockIsValidatedAtStartup(t *testing.T) {
+	t.Parallel()
 	for _, arg := range []string{
 		`--log.level=loud`, `--shutdown.timeout=0s`, `--http.addr=`, `--middleware.enabled=,`,
 		`--admin.addr=`, `--tracing.endpoint=ftp://x`, `--db.driver=sqlite`, `--redis.db=-1`,
@@ -282,6 +302,7 @@ func TestEveryOptionsBlockIsValidatedAtStartup(t *testing.T) {
 }
 
 func TestCompleteRunsBeforeValidate(t *testing.T) {
+	t.Parallel()
 	// log.Options.Complete lower-cases the format; Validate only accepts
 	// lower case, so this passes only if Complete ran first.
 	got := printedConfig(t, nil, "--log.format=TEXT")
@@ -290,6 +311,7 @@ func TestCompleteRunsBeforeValidate(t *testing.T) {
 }
 
 func TestStartupLogsVersionAndRedactedConfig(t *testing.T) {
+	t.Parallel()
 	r := run(t, []string{"SAMPLE_TOKEN=s3cr3t-token"}, "version")
 
 	require.Equal(t, 0, r.code, r.stderr)
@@ -310,6 +332,7 @@ func TestStartupLogsVersionAndRedactedConfig(t *testing.T) {
 }
 
 func TestLogFormatAndLevel(t *testing.T) {
+	t.Parallel()
 	t.Run("text format", func(t *testing.T) {
 		r := run(t, nil, "version", "--log.format=text")
 
@@ -325,6 +348,7 @@ func TestLogFormatAndLevel(t *testing.T) {
 }
 
 func TestUnknownConfigFileKeyExitsNonZero(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ file, want string }{
 		{"log:\n  leve1: error\n", "log.leve1"},
 		{"log:\n  leve1: {}\n", "log.leve1"},
@@ -347,6 +371,7 @@ func TestUnknownConfigFileKeyExitsNonZero(t *testing.T) {
 }
 
 func TestEmptyEnvOverridesConfigFile(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "sample.yaml")
 	require.NoError(t, os.WriteFile(file, []byte("token: from-file\n"), 0o600))
 
@@ -356,6 +381,7 @@ func TestEmptyEnvOverridesConfigFile(t *testing.T) {
 }
 
 func TestErrcodesExportsMarkdown(t *testing.T) {
+	t.Parallel()
 	r := run(t, nil, "errcodes")
 
 	require.Equal(t, 0, r.code, r.stderr)
@@ -370,6 +396,7 @@ func TestErrcodesExportsMarkdown(t *testing.T) {
 }
 
 func TestErrcodesDocIsUpToDate(t *testing.T) {
+	t.Parallel()
 	r := run(t, nil, "errcodes")
 	require.Equal(t, 0, r.code, r.stderr)
 
@@ -393,6 +420,7 @@ func genErrcodes(t *testing.T, out string, env ...string) error {
 }
 
 func TestGenErrcodesReplacesDocOnlyOnSuccess(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "errcodes.md")
 	require.NoError(t, os.WriteFile(out, []byte("previous document\n"), 0o644))
