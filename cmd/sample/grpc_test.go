@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,10 +308,16 @@ func TestGRPCServesBesideHTTPAndStopFinishesCallsInFlight(t *testing.T) {
 		done <- answer{resp, err}
 	}()
 	s.waitFor(t, "demo slow call waiting", "")
+	testkit.AssertOK(t, request(t, http.MethodGet, base+"/users", ""), nil) // HTTP serves beside it
 
 	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "grpc")
-	a := <-done
+	var a answer
+	select {
+	case a = <-done:
+	case <-time.After(testkit.WaitTimeout):
+		t.Fatal("the call in flight was not answered")
+	}
 	code, events := s.exit(t)
 
 	require.NoError(t, a.err, "the call in flight is answered")
@@ -341,4 +348,14 @@ func startEvents(events []string) []string {
 		}
 	}
 	return out
+}
+
+func TestGRPCUnknownMethodAnswersUnimplemented(t *testing.T) {
+	t.Parallel()
+	_, _, conn := startGRPC(t, nil)
+
+	err := conn.Invoke(t.Context(), "/sample.v1.UserService/Nope", &samplev1.GetUserRequest{}, &samplev1.GetUserResponse{})
+
+	assert.Equal(t, codes.Unimplemented, status.Code(err), err)
+	assert.NotContains(t, err.Error(), "streaming", "an unknown method is not taken for a streaming call")
 }
