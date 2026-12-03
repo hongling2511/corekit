@@ -1,0 +1,113 @@
+package auth
+
+import (
+	"context"
+	_ "embed" // the default model
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+
+	"github.com/casbin/casbin/v3"
+	"github.com/casbin/casbin/v3/model"
+	"github.com/spf13/pflag"
+)
+
+// rbacModel is the default model: role-based access control.
+//
+//go:embed rbac_model.conf
+var rbacModel string
+
+// AuthzOptions is the authorization options block. Embed it in an options
+// object under the key "authz"; its flag is --authz.model.
+type AuthzOptions struct {
+	// Model is the path of the casbin model file; empty for the built-in
+	// role-based model (rbac_model.conf).
+	Model string `mapstructure:"model"`
+}
+
+// NewAuthzOptions returns the default options: the built-in RBAC model.
+func NewAuthzOptions() *AuthzOptions { return &AuthzOptions{} }
+
+// AddFlags declares the block's flags on fs.
+func (o *AuthzOptions) AddFlags(fs *pflag.FlagSet) {
+	fs.StringVar(&o.Model, "authz.model", o.Model, "path of the casbin model file authorization evaluates; empty for the built-in role-based (RBAC) model")
+}
+
+// Complete does nothing; the block has no derived fields.
+func (o *AuthzOptions) Complete() error { return nil }
+
+// Validate does nothing: NewCasbin reads and checks the model file.
+func (o *AuthzOptions) Validate() error { return nil }
+
+// Rule is one line of a casbin policy: its type, as the model names it
+// ("p" for a permission, "g" for a role grant in the built-in model), and
+// its values, such as admin, /users/:id, DELETE.
+type Rule struct {
+	Type   string
+	Values []string
+}
+
+// Casbin is the Authorizer that evaluates a casbin model over rules held
+// in memory. Load replaces the rules; it and Allow are safe to call
+// concurrently, and every Allow that starts after Load returns sees the new
+// rules. It keeps no rules anywhere else: whoever stores them loads them.
+type Casbin struct {
+	model    string                          // the model's text
+	enforcer atomic.Pointer[casbin.Enforcer] // never changed once stored
+}
+
+// NewCasbin returns a Casbin evaluating the model opts names, with no
+// rules yet, so it allows nothing until Load.
+func NewCasbin(ctx context.Context, opts *AuthzOptions) (*Casbin, error) {
+	c := &Casbin{model: rbacModel}
+	if opts.Model != "" {
+		text, err := os.ReadFile(opts.Model)
+		if err != nil {
+			return nil, fmt.Errorf("authz.model: %w", err)
+		}
+		c.model = string(text)
+	}
+	if err := c.Load(ctx, nil); err != nil {
+		return nil, fmt.Errorf("authz.model: %w", err)
+	}
+	return c, nil
+}
+
+// Load replaces the rules with rules. A rule of a type the model does not
+// define, or with another number of values than its type has, is an error,
+// and Load then keeps the rules it had.
+func (c *Casbin) Load(_ context.Context, rules []Rule) error {
+	m, err := model.NewModelFromString(c.model)
+	if err != nil {
+		return err
+	}
+	e, err := casbin.NewEnforcer(m)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		sec, add := "p", e.AddNamedPolicy
+		if strings.HasPrefix(r.Type, "g") {
+			sec, add = "g", e.AddNamedGroupingPolicy
+		}
+		// casbin takes a rule short of values, which then fails every Allow.
+		def, ok := m[sec][r.Type]
+		if !ok {
+			return fmt.Errorf("the model defines no rule type %q", r.Type)
+		}
+		if len(r.Values) != len(def.Tokens) {
+			return fmt.Errorf("a rule of type %q has %d values, not %d", r.Type, len(r.Values), len(def.Tokens))
+		}
+		if _, err := add(r.Type, r.Values); err != nil { // a duplicate is not added, and no error
+			return fmt.Errorf("rule %s, %s: %w", r.Type, strings.Join(r.Values, ", "), err)
+		}
+	}
+	c.enforcer.Store(e)
+	return nil
+}
+
+// Allow reports whether the rules let subject perform action on object.
+func (c *Casbin) Allow(_ context.Context, subject, object, action string) (bool, error) {
+	return c.enforcer.Load().Enforce(subject, object, action)
+}

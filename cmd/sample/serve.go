@@ -137,7 +137,22 @@ func serveCommand(opts *Options) app.Command {
 				}
 				opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
 					return auth.Authenticate(ctx, r, strategy)
-				}, "/login", "/refresh") // the routes that hand out tokens stay open
+				}, publicRoutes...) // the routes that hand out tokens stay open
+			}
+			// Authorization, after authentication, with the rules the database
+			// holds, kept in memory; its routes change them.
+			var rules *authzHandler
+			if opts.authzEnabled() {
+				authorizer, err := auth.NewCasbin(ctx, &opts.Authz)
+				if err != nil {
+					return err
+				}
+				svc := newAuthzService(tx, newAuthzRuleDBStore(tx), authorizer)
+				if err := svc.Load(ctx); err != nil {
+					return err
+				}
+				opts.authorizer = authorizer
+				rules = &authzHandler{svc: svc}
 			}
 			optional, err := opts.middlewares.Build(httpx.Fail)
 			if err != nil {
@@ -147,6 +162,9 @@ func serveCommand(opts *Options) app.Command {
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
 				if logins != nil {
 					logins.routes(r)
+				}
+				if rules != nil {
+					rules.routes(r)
 				}
 				users.routes(r)
 				secrets.routes(r)
