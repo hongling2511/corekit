@@ -79,20 +79,26 @@ func NewCasbin(ctx context.Context, opts *AuthzOptions) (*Casbin, error) {
 // define, or with another number of values than its type has, is an error,
 // and Load then keeps the rules it had. Load copies the rules: the caller
 // may reuse rules and their values once it returns.
-func (c *Casbin) Load(_ context.Context, rules []Rule) error {
-	e, err := c.build(rules)
+func (c *Casbin) Load(ctx context.Context, rules []Rule) error {
+	publish, err := c.Prepare(ctx, rules)
 	if err != nil {
 		return err
 	}
-	c.enforcer.Store(e)
+	publish()
 	return nil
 }
 
-// Check reports the error Load would return for rules, without loading
-// them: the rules in force stay so.
-func (c *Casbin) Check(_ context.Context, rules []Rule) error {
-	_, err := c.build(rules)
-	return err
+// Prepare builds the rules into a snapshot without loading them, and
+// returns publish, which puts the snapshot in force: a swap that cannot
+// fail. The rules in force stay so until publish is called, and if it
+// never is. A rule Load would reject is an error, with no publish.
+// Prepare copies the rules: the caller may reuse them once it returns.
+func (c *Casbin) Prepare(_ context.Context, rules []Rule) (publish func(), err error) {
+	e, err := c.build(rules)
+	if err != nil {
+		return nil, err
+	}
+	return func() { c.enforcer.Store(e) }, nil
 }
 
 // build returns an enforcer of the model holding copies of rules.

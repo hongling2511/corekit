@@ -18,11 +18,12 @@ type AuthzRule struct {
 	Values []string `json:"values"`
 }
 
-// ruleLoader replaces the rules authorization evaluates, and checks rules
-// without loading them; auth.Casbin is one.
+// ruleLoader replaces the rules authorization evaluates: at once (Load),
+// or prepared first and put in force later by publish, which cannot fail
+// (Prepare); auth.Casbin is one.
 type ruleLoader interface {
 	Load(ctx context.Context, rules []auth.Rule) error
-	Check(ctx context.Context, rules []auth.Rule) error
+	Prepare(ctx context.Context, rules []auth.Rule) (publish func(), err error)
 }
 
 // authzService manages the authorization rules: they live in the store and
@@ -89,32 +90,29 @@ func (s *authzService) Delete(ctx context.Context, id string) error {
 }
 
 // change makes the change f in a transaction, which commits only when the
-// rules as they are then would load (else errx.ErrBind), and loads them
-// once it has committed: no request is decided by rules that are not
-// committed.
+// rules as they are then build into a snapshot (else errx.ErrBind), and
+// puts that snapshot in force once it has committed: no request is decided
+// by rules that are not committed, and the database and memory agree.
 func (s *authzService) change(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var rules []auth.Rule
+	var publish func()
 	err := s.tx.Transaction(ctx, func(ctx context.Context) error {
 		if err := f(ctx); err != nil {
 			return err
 		}
-		var err error
-		if rules, err = s.stored(ctx); err != nil {
+		rules, err := s.stored(ctx)
+		if err != nil {
 			return err
 		}
-		if err := s.loader.Check(ctx, rules); err != nil {
-			return errx.ErrBind.Wrap(err, "check authorization rules")
+		if publish, err = s.loader.Prepare(ctx, rules); err != nil {
+			return errx.ErrBind.Wrap(err, "prepare authorization rules")
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return err // the snapshot, if any, is dropped
 	}
-	// They passed the check, so they load.
-	if err := s.loader.Load(context.WithoutCancel(ctx), rules); err != nil {
-		return fmt.Errorf("load authorization rules: %w", err)
-	}
+	publish()
 	return nil
 }

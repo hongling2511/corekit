@@ -35,14 +35,27 @@ func TestCasbinKeepsItsOwnCopyOfTheLoadedRules(t *testing.T) {
 	assert.False(t, allowed(t, c, "2", "/secrets", "DELETE"))
 }
 
-func TestCasbinCheckValidatesRulesWithoutPublishingThem(t *testing.T) {
+func TestCasbinPreparedRulesTakeEffectOnlyWhenPublished(t *testing.T) {
 	ctx := context.Background()
 	c, err := auth.NewCasbin(ctx, auth.NewAuthzOptions())
 	require.NoError(t, err)
 	rules := []auth.Rule{{Type: "p", Values: []string{"reader", "/users", "GET"}}, {Type: "g", Values: []string{"1", "reader"}}}
 
-	require.NoError(t, c.Check(ctx, rules))
-	assert.False(t, allowed(t, c, "1", "/users", "GET"), "checked, not loaded")
-	assert.Error(t, c.Check(ctx, []auth.Rule{{Type: "p", Values: []string{"reader", "/users"}}}), "too few values")
-	assert.Error(t, c.Check(ctx, []auth.Rule{{Type: "x", Values: []string{"a"}}}), "unknown type")
+	publish, err := c.Prepare(ctx, rules)
+	require.NoError(t, err)
+	assert.False(t, allowed(t, c, "1", "/users", "GET"), "prepared, not published")
+	rules[1].Values[0] = "2" // the caller reuses its buffers
+	publish()
+	assert.True(t, allowed(t, c, "1", "/users", "GET"), "published, as prepared")
+	assert.False(t, allowed(t, c, "2", "/users", "GET"))
+
+	for name, bad := range map[string][]auth.Rule{
+		"too few values": {{Type: "p", Values: []string{"reader", "/users"}}},
+		"unknown type":   {{Type: "x", Values: []string{"a"}}},
+	} {
+		publish, err := c.Prepare(ctx, bad)
+		assert.Error(t, err, name)
+		assert.Nil(t, publish, name)
+	}
+	assert.True(t, allowed(t, c, "1", "/users", "GET"), "the published rules stay")
 }
