@@ -140,3 +140,13 @@ func TestTheSignedTimestampWindowIsConfigurable(t *testing.T) {
 	testkit.AssertOK(t, request(t, http.MethodGet, me, "", hmacAuth(t, k, http.MethodGet, me, "", time.Now().Add(-30*time.Second))...), nil)
 	assertUnauthenticated(t, request(t, http.MethodGet, me, "", hmacAuth(t, k, http.MethodGet, me, "", time.Now().Add(-2*time.Minute))...))
 }
+
+func TestASignedBodyOver1MiBIsUnauthenticated(t *testing.T) {
+	t.Parallel()
+	_, open, base := startAuth(t)
+	ada := createUserWithPassword(t, open, "ada", "correct horse")
+	k := createAPIKey(t, open, ada.ID)
+	b := `{"user_id": "` + ada.ID + `", "name": "deploy", "pad": "` + strings.Repeat("x", 1<<20) + `"}`
+
+	assertUnauthenticated(t, request(t, http.MethodPost, base+"/secrets", b, hmacAuth(t, k, http.MethodPost, base+"/secrets", b, time.Now())...))
+}

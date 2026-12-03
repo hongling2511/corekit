@@ -82,7 +82,7 @@ dry_run=true
 
 and the header is `Authorization: HMAC-SHA256 KeyID=7, Timestamp=1767225600, Signature=6e0492c73a10ead3047b994e14bbf1c30568c77235b14a51c8be67b16e413d19` (`auth`'s tests check this example).
 
-The server accepts a timestamp at most `auth.hmac.max_skew` (default `5m`; it must be positive) from its own clock, either way. A wrong signature, an unknown, deleted or expired key, a timestamp outside that window and a malformed header all answer the same `100003 unauthenticated` with 401, without saying which; the signature is compared in constant time, and neither the key nor the signature reaches the log. The server reads the body to check its digest only once the key is found, and leaves it to be read again by the handler. Within the window a captured request can be replayed: there is no nonce. Requests through a proxy that rewrites the path or the query string do not verify.
+The server accepts a timestamp at most `auth.hmac.max_skew` (default `5m`; it must be positive) from its own clock, either way. A wrong signature, an unknown, deleted or expired key, a timestamp outside that window and a malformed header all answer the same `100003 unauthenticated` with 401, without saying which; the signature is compared in constant time, and neither the key nor the signature reaches the log. The server reads the body to check its digest only once the key is found, and leaves it to be read again by the handler; a signed body may be at most 1 MiB (`auth.MaxSignedBody`), a larger one answers `100003` too. Within the window a captured request can be replayed: there is no nonce. Requests through a proxy that rewrites the path or the query string do not verify.
 
 ## Management port
 

@@ -22,6 +22,10 @@ import (
 // HMACScheme is the Authorization scheme of requests signed with an API key.
 const HMACScheme = "HMAC-SHA256"
 
+// MaxSignedBody is the largest body, in bytes, a signed request may carry:
+// the strategy holds the body in memory to check its digest.
+const MaxSignedBody = 1 << 20
+
 // HMACOptions are the parameters of the HMAC strategy, under the key auth.hmac.
 type HMACOptions struct {
 	// MaxSkew is how far a request's timestamp may be from the server's
@@ -68,7 +72,8 @@ type APIKeyLookup func(ctx context.Context, keyID string) (APIKey, error)
 // signed request from being replayed within that window.
 //
 // The strategy reads the body to check its digest and leaves it to be read
-// again; it reads it only once the key is found.
+// again; it reads it only once the key is found, and a body over
+// MaxSignedBody bytes is rejected.
 func NewHMAC(o *HMACOptions, lookup APIKeyLookup) (Strategy, error) {
 	if err := errors.Join(o.validate()...); err != nil {
 		return nil, err
@@ -106,11 +111,14 @@ func (h hmacStrategy) Authenticate(ctx context.Context, r *http.Request) (Identi
 	}
 	bodyHash := sha256.New()
 	if r.Body != nil && r.Body != http.NoBody {
-		body, err := io.ReadAll(r.Body)
+		body, err := io.ReadAll(io.LimitReader(r.Body, MaxSignedBody+1))
 		_ = r.Body.Close()
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err != nil {
 			return Identity{}, fmt.Errorf("read request body: %w", err)
+		}
+		if len(body) > MaxSignedBody {
+			return Identity{}, errx.ErrUnauthenticated.Wrap(nil, "signed body too large")
 		}
 		bodyHash.Write(body)
 	}
