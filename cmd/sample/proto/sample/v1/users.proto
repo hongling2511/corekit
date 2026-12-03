@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package sample.v1;
+
+option go_package = "github.com/hongling2511/corekit/cmd/sample/gen/sample/v1;samplev1";
+
+// UserService is the sample's users over gRPC: the same service layer as
+// the HTTP routes under /users.
+service UserService {
+  // GetUser returns the user with an ID, as GET /users/{id} does. An
+  // unknown ID fails with NOT_FOUND and the business code 110001.
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+}
+
+message GetUserRequest {
+  string id = 1;
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+// User is a sample resource.
+message User {
+  string id = 1;
+  string name = 2;
+}

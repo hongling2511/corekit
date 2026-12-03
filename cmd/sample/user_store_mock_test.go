@@ -112,3 +112,56 @@ func (mr *MockuserStoreMockRecorder) Update(ctx, u any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockuserStore)(nil).Update), ctx, u)
 }
+
+// MockcredentialStore is a mock of credentialStore interface.
+type MockcredentialStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockcredentialStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockcredentialStoreMockRecorder is the mock recorder for MockcredentialStore.
+type MockcredentialStoreMockRecorder struct {
+	mock *MockcredentialStore
+}
+
+// NewMockcredentialStore creates a new mock instance.
+func NewMockcredentialStore(ctrl *gomock.Controller) *MockcredentialStore {
+	mock := &MockcredentialStore{ctrl: ctrl}
+	mock.recorder = &MockcredentialStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockcredentialStore) EXPECT() *MockcredentialStoreMockRecorder {
+	return m.recorder
+}
+
+// PasswordHash mocks base method.
+func (m *MockcredentialStore) PasswordHash(ctx context.Context, userID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PasswordHash", ctx, userID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PasswordHash indicates an expected call of PasswordHash.
+func (mr *MockcredentialStoreMockRecorder) PasswordHash(ctx, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PasswordHash", reflect.TypeOf((*MockcredentialStore)(nil).PasswordHash), ctx, userID)
+}
+
+// SetPasswordHash mocks base method.
+func (m *MockcredentialStore) SetPasswordHash(ctx context.Context, userID, hash string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetPasswordHash", ctx, userID, hash)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetPasswordHash indicates an expected call of SetPasswordHash.
+func (mr *MockcredentialStoreMockRecorder) SetPasswordHash(ctx, userID, hash any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPasswordHash", reflect.TypeOf((*MockcredentialStore)(nil).SetPasswordHash), ctx, userID, hash)
+}

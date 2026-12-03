@@ -1,5 +1,5 @@
 // Command sample is the corekit sample binary. Its options object composes
-// the library's log, shutdown, HTTP, middleware, authentication,
+// the library's log, shutdown, HTTP, gRPC, middleware, authentication,
 // management, tracing, database, Redis, task worker and scheduler options
 // blocks with fields of its own.
 package main
@@ -23,6 +23,7 @@ import (
 	"github.com/hongling2511/corekit/cron"
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
+	"github.com/hongling2511/corekit/grpcx"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/log"
 	"github.com/hongling2511/corekit/middleware"
@@ -47,6 +48,7 @@ type Options struct {
 	Log        log.Options         `mapstructure:"log"`
 	Shutdown   app.ShutdownOptions `mapstructure:"shutdown"`
 	HTTP       httpx.Options       `mapstructure:"http"`
+	GRPC       grpcx.Options       `mapstructure:"grpc"`
 	Middleware middleware.Options  `mapstructure:"middleware"`
 	Auth       auth.Options        `mapstructure:"auth"`
 	Admin      obs.AdminOptions    `mapstructure:"admin"`
@@ -70,6 +72,7 @@ func newOptions() *Options {
 		Log:        *log.NewOptions(),
 		Shutdown:   *app.NewShutdownOptions(),
 		HTTP:       *httpx.NewOptions(),
+		GRPC:       *grpcx.NewOptions(),
 		Middleware: *middleware.NewOptions(),
 		Auth:       *auth.NewOptions(),
 		Admin:      *obs.NewAdminOptions(),

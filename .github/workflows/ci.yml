@@ -49,6 +49,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          # buf breaking (make lint) compares the proto files with origin/main.
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         id: setup-go
         with:
@@ -60,5 +63,14 @@ jobs:
           # Tools are rebuilt when the Go version, runner platform or pinned tool versions change.
           key: tools-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('Makefile') }}
       - run: make lint
+      - name: Check generated code is up to date
+        run: |
+          make gen
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git diff
+            echo "generated code is stale; run make gen and commit the result" >&2
+            exit 1
+          fi
       - run: make test
       - run: make build

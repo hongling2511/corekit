@@ -1,0 +1,10 @@
+# The plugins are the pinned binaries `make gen` installs into ./bin and puts
+# on PATH; protoc-gen-go matches the google.golang.org/protobuf in go.mod.
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: cmd/sample/gen
+    opt: paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: cmd/sample/gen
+    opt: paths=source_relative
