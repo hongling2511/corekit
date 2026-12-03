@@ -52,9 +52,16 @@ func (s *secretService) Get(ctx context.Context, id string) (Secret, error) {
 	return s.secrets.Get(ctx, id)
 }
 
-// Create adds a secret to a user and returns it with its new ID, or
-// returns ErrUserNotFound.
+// Create adds a secret to a user and returns it with its new ID and key,
+// or returns ErrUserNotFound. A secret signs requests as its user, so an
+// authenticated caller may create one only for themselves:
+// errx.ErrPermissionDenied for anyone else, before anything is stored.
+// Without authentication (no identity in ctx) the whole API is open, and
+// so is this.
 func (s *secretService) Create(ctx context.Context, in CreateSecret) (Secret, error) {
+	if id, ok := auth.IdentityFrom(ctx); ok && id.UserID != in.UserID {
+		return Secret{}, errx.ErrPermissionDenied.Wrap(nil, "a secret for another user")
+	}
 	var created Secret
 	err := s.tx.Transaction(ctx, func(ctx context.Context) error {
 		if _, err := s.users.Get(ctx, in.UserID); err != nil {

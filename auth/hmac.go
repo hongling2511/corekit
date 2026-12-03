@@ -90,7 +90,11 @@ type hmacStrategy struct {
 }
 
 func (h hmacStrategy) Authenticate(ctx context.Context, r *http.Request) (Identity, error) {
-	keyID, stamp, sig, ok := hmacParams(r.Header.Get("Authorization"))
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return Identity{}, errx.ErrUnauthenticated.Wrap(nil, "not exactly one Authorization header")
+	}
+	keyID, stamp, sig, ok := hmacParams(headers[0])
 	if !ok {
 		return Identity{}, errx.ErrUnauthenticated.Wrap(nil, "no HMAC signature")
 	}
@@ -132,22 +136,21 @@ func (h hmacStrategy) Authenticate(ctx context.Context, r *http.Request) (Identi
 	return Identity{UserID: key.UserID}, nil
 }
 
-// hmacParams returns the parameters of an Authorization: HMAC-SHA256 header.
+// hmacParams returns the parameters of an Authorization: HMAC-SHA256
+// header: exactly KeyID, Timestamp and Signature, each once and not empty.
 func hmacParams(header string) (keyID, timestamp, signature string, ok bool) {
 	scheme, params, _ := strings.Cut(header, " ")
 	if !strings.EqualFold(scheme, HMACScheme) {
 		return "", "", "", false
 	}
+	fields := map[string]string{}
 	for _, p := range strings.Split(params, ",") {
 		name, value, _ := strings.Cut(strings.TrimSpace(p), "=")
-		switch name {
-		case "KeyID":
-			keyID = value
-		case "Timestamp":
-			timestamp = value
-		case "Signature":
-			signature = value
+		if _, dup := fields[name]; dup || value == "" {
+			return "", "", "", false
 		}
+		fields[name] = value
 	}
-	return keyID, timestamp, signature, keyID != "" && timestamp != "" && signature != ""
+	keyID, timestamp, signature = fields["KeyID"], fields["Timestamp"], fields["Signature"]
+	return keyID, timestamp, signature, len(fields) == 3 && keyID != "" && timestamp != "" && signature != ""
 }
