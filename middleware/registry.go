@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/pflag"
@@ -29,7 +30,7 @@ func NewOptions() *Options {
 
 // AddFlags declares the block's flags on fs.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
-	fs.StringSliceVar(&o.Enabled, "middleware.enabled", o.Enabled, "optional middlewares to install after the fixed chain, in order, such as cors,timeout,ratelimit")
+	fs.StringSliceVar(&o.Enabled, "middleware.enabled", o.Enabled, "optional middlewares to install after the fixed chain, in order, such as cors,timeout,ratelimit,auth")
 	o.CORS.addFlags(fs)
 	o.Timeout.addFlags(fs)
 	o.RateLimit.addFlags(fs)
@@ -79,6 +80,8 @@ type Factory func(fail FailFunc) gin.HandlerFunc
 type Registry struct {
 	opts      *Options
 	factories map[string]Factory
+	auth      Authenticator // the built-in auth's; nil until SetAuthenticator
+	public    []string      // the routes auth lets through
 }
 
 // NewRegistry returns a registry for opts holding the built-in optional
@@ -92,7 +95,16 @@ func NewRegistry(opts *Options) *Registry {
 	r.Register("cors", func(FailFunc) gin.HandlerFunc { return CORS(opts.CORS) })
 	r.Register("timeout", func(fail FailFunc) gin.HandlerFunc { return Timeout(opts.Timeout, fail) })
 	r.Register("ratelimit", func(fail FailFunc) gin.HandlerFunc { return RateLimit(opts.RateLimit, fail) })
+	r.Register("auth", func(fail FailFunc) gin.HandlerFunc { return Auth(r.auth, r.public, fail) })
 	return r
+}
+
+// SetAuthenticator gives the built-in optional middleware "auth" (see Auth)
+// its authenticator and the route templates it lets through without
+// authentication. Set it before Build when "auth" may be enabled.
+func (r *Registry) SetAuthenticator(a Authenticator, public ...string) {
+	r.auth = a
+	r.public = public
 }
 
 // Register adds the optional middleware name, built by f. Register at
@@ -130,6 +142,9 @@ func (r *Registry) Validate() error {
 func (r *Registry) Build(fail FailFunc) ([]gin.HandlerFunc, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
+	}
+	if r.auth == nil && slices.Contains(r.opts.Enabled, "auth") {
+		return nil, errors.New("middleware.enabled: auth is enabled but the program set no authenticator (Registry.SetAuthenticator)")
 	}
 	out := make([]gin.HandlerFunc, 0, len(r.opts.Enabled))
 	for _, name := range r.opts.Enabled {

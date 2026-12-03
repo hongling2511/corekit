@@ -31,7 +31,8 @@ gen:
 # Runs the sample service (its HTTP API on http.addr, default :8080, and its
 # management port on admin.addr, default :8081) until SIGINT or SIGTERM. Set
 # SAMPLE_DB_DSN to a MySQL database migrated with `go run ./cmd/sample migrate`
-# (for PostgreSQL, also set SAMPLE_DB_DRIVER=postgres).
+# (for PostgreSQL, also set SAMPLE_DB_DRIVER=postgres); with the auth middleware
+# enabled, also SAMPLE_AUTH_JWT_KEY, a token signing key of at least 32 bytes.
 run:
 	go run ./cmd/sample serve
 

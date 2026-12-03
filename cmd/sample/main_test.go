@@ -172,6 +172,11 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"middleware.timeout.duration":       float64(30 * time.Second),
 		"middleware.ratelimit.rate":         float64(100),
 		"middleware.ratelimit.burst":        float64(100),
+		// Requests authenticate by their Authorization scheme once the auth middleware is on.
+		"auth.strategy":           "auto",
+		"auth.jwt.key":            "",
+		"auth.jwt.ttl":            float64(time.Hour),
+		"auth.jwt.refresh_window": float64(24 * time.Hour),
 	}, got)
 }
 

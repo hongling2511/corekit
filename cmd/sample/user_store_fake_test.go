@@ -13,10 +13,11 @@ import (
 type fakeUserStore struct {
 	mu     sync.Mutex
 	users  []User
+	hashes map[string]string // password hashes by user ID; it is also the credentialStore
 	nextID int
 }
 
-func newFakeUserStore() *fakeUserStore { return &fakeUserStore{nextID: 1} }
+func newFakeUserStore() *fakeUserStore { return &fakeUserStore{nextID: 1, hashes: map[string]string{}} }
 
 func (s *fakeUserStore) List(ctx context.Context) ([]User, error) {
 	if err := ctx.Err(); err != nil {
@@ -82,4 +83,29 @@ func (s *fakeUserStore) Delete(ctx context.Context, id string) error {
 
 func (s *fakeUserStore) index(id string) int {
 	return slices.IndexFunc(s.users, func(u User) bool { return u.ID == id })
+}
+
+func (s *fakeUserStore) SetPasswordHash(ctx context.Context, userID, hash string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.index(userID) < 0 {
+		return ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	s.hashes[userID] = hash
+	return nil
+}
+
+func (s *fakeUserStore) PasswordHash(ctx context.Context, userID string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.index(userID) < 0 {
+		return "", ErrUserNotFound.Wrap(nil, "user "+userID)
+	}
+	return s.hashes[userID], nil
 }

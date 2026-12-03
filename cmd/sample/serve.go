@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hongling2511/corekit/app"
+	"github.com/hongling2511/corekit/auth"
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/middleware"
@@ -94,10 +96,6 @@ func serveCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
-			optional, err := opts.middlewares.Build(httpx.Fail)
-			if err != nil {
-				return err
-			}
 			tracer, err := obs.NewTracer(ctx, &opts.Tracing, "sample")
 			if err != nil {
 				return err
@@ -117,15 +115,39 @@ func serveCommand(opts *Options) app.Command {
 				store = newCachedUserStore(store, rdb)
 			}
 			secretStore := newSecretDBStore(tx)
-			userSvc := newUserService(tx, store, secretStore)
+			userSvc := newUserService(tx, store, dbUsers, secretStore)
 			users := &userHandler{svc: userSvc}
 			secrets := &secretHandler{svc: newSecretService(tx, dbUsers, secretStore)}
 			var tasks *taskHandler
 			if rdb != nil {
 				tasks = &taskHandler{users: userSvc, queue: worker.NewClient(&opts.Worker, rdb, tracer)}
 			}
+			// Authentication, and the routes that hand out tokens, only with
+			// the auth middleware: Options.Validate then ensured the key.
+			var logins *authHandler
+			if opts.authEnabled() {
+				jwt, err := auth.NewJWT(&opts.Auth.JWT)
+				if err != nil {
+					return err
+				}
+				logins = &authHandler{users: userSvc, jwt: jwt}
+				strategy, err := opts.strategies.Build(userSvc.CheckPassword)
+				if err != nil {
+					return err
+				}
+				opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
+					return auth.Authenticate(ctx, r, strategy)
+				}, "/login", "/refresh") // the routes that hand out tokens stay open
+			}
+			optional, err := opts.middlewares.Build(httpx.Fail)
+			if err != nil {
+				return err
+			}
 			metrics := obs.NewMetrics()
 			server := httpx.New(&opts.HTTP, tracer, metrics, func(r gin.IRouter) {
+				if logins != nil {
+					logins.routes(r)
+				}
 				users.routes(r)
 				secrets.routes(r)
 				if tasks != nil {

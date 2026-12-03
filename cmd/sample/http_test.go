@@ -31,7 +31,13 @@ import (
 // the base URL of its HTTP server.
 func startHTTP(t *testing.T, env []string, args ...string) (*serving, string) {
 	t.Helper()
-	s := startServe(t, env, args...)
+	return startHTTPOn(t, migratedDatabase(t), env, args...)
+}
+
+// startHTTPOn is startHTTP on the migrated database dsn names.
+func startHTTPOn(t *testing.T, dsn string, env []string, args ...string) (*serving, string) {
+	t.Helper()
+	s := startServeOn(t, dsn, env, args...)
 	l := s.waitFor(t, "http server listening", "")
 	var f struct {
 		Addr string `json:"addr"`

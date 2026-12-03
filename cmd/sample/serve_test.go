@@ -34,7 +34,13 @@ type serving struct {
 // args (which may name another --db.dsn) and a clean environment plus env.
 func startServe(t *testing.T, env []string, args ...string) *serving {
 	t.Helper()
-	dsn := migratedDatabase(t)
+	return startServeOn(t, migratedDatabase(t), env, args...)
+}
+
+// startServeOn starts `sample serve` like startServe, on the database dsn
+// names, already migrated.
+func startServeOn(t *testing.T, dsn string, env []string, args ...string) *serving {
+	t.Helper()
 	args = append([]string{"serve", "--http.addr=127.0.0.1:0", "--admin.addr=127.0.0.1:0", "--db.dsn=" + dsn}, args...)
 	return &serving{testkit.Start(t.Context(), t, sampleBinary(t), env, args...)}
 }
