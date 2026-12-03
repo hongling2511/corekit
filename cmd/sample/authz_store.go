@@ -1,79 +1,12 @@
 package main
 
-import (
-	"context"
-	"strconv"
-
-	"github.com/hongling2511/corekit/db"
-)
+import "context"
 
 // authzRuleStore keeps the authorization rules.
 type authzRuleStore interface {
 	List(ctx context.Context) ([]AuthzRule, error)
 	Create(ctx context.Context, r AuthzRule) (AuthzRule, error)
-	// Delete deletes the rule id names; one that does not exist is no error.
+	// Delete deletes the rule id names; one that does not exist is
+	// ErrAuthzRuleNotFound.
 	Delete(ctx context.Context, id string) error
-}
-
-// authzRuleRow is a row of the authz_rules table: a rule's type and its
-// values in v0, v1 and v2, empty past the last.
-type authzRuleRow struct {
-	ID         uint64 `gorm:"primaryKey"`
-	Type       string
-	V0, V1, V2 string
-}
-
-func (authzRuleRow) TableName() string { return "authz_rules" }
-
-func (r authzRuleRow) rule() AuthzRule {
-	values := []string{r.V0, r.V1, r.V2}
-	for len(values) > 0 && values[len(values)-1] == "" {
-		values = values[:len(values)-1]
-	}
-	return AuthzRule{ID: strconv.FormatUint(r.ID, 10), Type: r.Type, Values: values}
-}
-
-// authzRuleDBStore is the authzRuleStore over the database, in the caller's
-// transaction if there is one.
-type authzRuleDBStore struct {
-	tx *db.TxManager
-}
-
-func newAuthzRuleDBStore(tx *db.TxManager) *authzRuleDBStore { return &authzRuleDBStore{tx: tx} }
-
-func (s *authzRuleDBStore) List(ctx context.Context) ([]AuthzRule, error) {
-	var rows []authzRuleRow
-	if err := s.tx.Conn(ctx).Order("id").Find(&rows).Error; err != nil {
-		return nil, dbError(ctx, err, "list authorization rules")
-	}
-	rules := make([]AuthzRule, len(rows))
-	for i, r := range rows {
-		rules[i] = r.rule()
-	}
-	return rules, nil
-}
-
-// Create stores r, whose values are at most three: the table has three columns for them.
-func (s *authzRuleDBStore) Create(ctx context.Context, r AuthzRule) (AuthzRule, error) {
-	row := authzRuleRow{Type: r.Type}
-	for i, field := range []*string{&row.V0, &row.V1, &row.V2} {
-		if i < len(r.Values) {
-			*field = r.Values[i]
-		}
-	}
-	if err := s.tx.Conn(ctx).Create(&row).Error; err != nil {
-		return AuthzRule{}, dbError(ctx, err, "create authorization rule")
-	}
-	return row.rule(), nil
-}
-
-func (s *authzRuleDBStore) Delete(ctx context.Context, id string) error {
-	key, ok := parseID(id)
-	if !ok {
-		return nil
-	}
-	if err := s.tx.Conn(ctx).Delete(&authzRuleRow{}, key).Error; err != nil {
-		return dbError(ctx, err, "delete authorization rule "+id)
-	}
-	return nil
 }

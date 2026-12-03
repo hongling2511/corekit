@@ -33,6 +33,7 @@ type authzService struct {
 	tx     transactor
 	store  authzRuleStore
 	loader ruleLoader
+	loaded []auth.Rule // the rules in force: the last that loaded and committed
 }
 
 func newAuthzService(tx transactor, store authzRuleStore, loader ruleLoader) *authzService {
@@ -50,6 +51,7 @@ func (s *authzService) Load(ctx context.Context) error {
 	if err := s.loader.Load(ctx, rules); err != nil {
 		return fmt.Errorf("load authorization rules: %w", err)
 	}
+	s.loaded = rules
 	return nil
 }
 
@@ -81,40 +83,40 @@ func (s *authzService) Add(ctx context.Context, r AuthzRule) (AuthzRule, error) 
 	return added, err
 }
 
-// Delete deletes the rule id names, if any, and loads the rest.
+// Delete deletes the rule id names and loads the rest; a rule that does
+// not exist is ErrAuthzRuleNotFound.
 func (s *authzService) Delete(ctx context.Context, id string) error {
 	return s.change(ctx, func(ctx context.Context) error { return s.store.Delete(ctx, id) })
 }
 
 // change makes the change f in a transaction and loads the rules as they
 // are then; the change commits only when they load, and rules that do not
-// are errx.ErrBind. Should the commit fail after the load, the rules are
-// loaded again from the store.
+// are errx.ErrBind. Should the commit fail after the load, the rules in
+// force before are loaded back.
 func (s *authzService) change(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	loaded := false
+	var rules []auth.Rule
 	err := s.tx.Transaction(ctx, func(ctx context.Context) error {
 		if err := f(ctx); err != nil {
 			return err
 		}
-		rules, err := s.stored(ctx)
-		if err != nil {
+		var err error
+		if rules, err = s.stored(ctx); err != nil {
 			return err
 		}
 		if err := s.loader.Load(ctx, rules); err != nil {
+			rules = nil
 			return errx.ErrBind.Wrap(err, "load authorization rules")
 		}
-		loaded = true
 		return nil
 	})
-	if err != nil && loaded {
-		ctx := context.WithoutCancel(ctx)
-		rules, rerr := s.stored(ctx)
-		if rerr == nil {
-			rerr = s.loader.Load(ctx, rules)
-		}
-		err = errors.Join(err, rerr)
+	switch {
+	case err == nil:
+		s.loaded = rules
+	case rules != nil: // loaded, not committed
+		// They loaded once, so they load again.
+		err = errors.Join(err, s.loader.Load(context.WithoutCancel(ctx), s.loaded))
 	}
 	return err
 }

@@ -142,6 +142,11 @@ func TestRuleChangesTakeEffectOnTheNextRequest(t *testing.T) {
 	testkit.AssertOK(t, z.as(t, "ada", http.MethodGet, "/users", ""), nil)
 	testkit.AssertOK(t, z.as(t, "root", http.MethodDelete, "/authz/rules/"+grant.ID, ""), nil)
 	assertPermissionDenied(t, z.as(t, "ada", http.MethodGet, "/users", ""))
+
+	// A rule that is gone, or never was.
+	for _, id := range []string{grant.ID, "424242", "x"} {
+		testkit.AssertFail(t, z.as(t, "root", http.MethodDelete, "/authz/rules/"+id, ""), http.StatusNotFound, 110003, "authorization rule not found")
+	}
 }
 
 func TestOnlyAdminsManageTheRules(t *testing.T) {

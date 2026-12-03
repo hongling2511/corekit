@@ -141,7 +141,7 @@ func serveCommand(opts *Options) app.Command {
 			}
 			// Authorization, after authentication, with the rules the database
 			// holds, kept in memory; its routes change them.
-			var rules *authzHandler
+			var authzRules *authzHandler
 			if opts.authzEnabled() {
 				authorizer, err := auth.NewCasbin(ctx, &opts.Authz)
 				if err != nil {
@@ -152,7 +152,7 @@ func serveCommand(opts *Options) app.Command {
 					return err
 				}
 				opts.authorizer = authorizer
-				rules = &authzHandler{svc: svc}
+				authzRules = &authzHandler{svc: svc}
 			}
 			optional, err := opts.middlewares.Build(httpx.Fail)
 			if err != nil {
@@ -163,8 +163,8 @@ func serveCommand(opts *Options) app.Command {
 				if logins != nil {
 					logins.routes(r)
 				}
-				if rules != nil {
-					rules.routes(r)
+				if authzRules != nil {
+					authzRules.routes(r)
 				}
 				users.routes(r)
 				secrets.routes(r)

@@ -40,6 +40,9 @@ var ErrUserNotFound = errx.Register(110001, http.StatusNotFound, "user not found
 // ErrSecretNotFound is the error of a secret ID that names no secret.
 var ErrSecretNotFound = errx.Register(110002, http.StatusNotFound, "secret not found")
 
+// ErrAuthzRuleNotFound is the error of a rule ID that names no authorization rule.
+var ErrAuthzRuleNotFound = errx.Register(110003, http.StatusNotFound, "authorization rule not found")
+
 // Options is the sample's options object. The start-up pipeline declares,
 // completes and validates its blocks; its own methods cover only the token,
 // with_cron and the JWT key auth needs.
@@ -88,7 +91,12 @@ func newOptions() *Options {
 	}
 	o.middlewares = middleware.NewRegistry(&o.Middleware)
 	o.middlewares.Register("served_by", servedBy)
-	o.middlewares.Register("authz", func(fail middleware.FailFunc) gin.HandlerFunc { return authorize(o.authorizer, publicRoutes, fail) })
+	o.middlewares.Register("authz", func(fail middleware.FailFunc) gin.HandlerFunc {
+		if o.authorizer == nil {
+			panic("authz is enabled but no authorizer was set before the middlewares were built")
+		}
+		return authorize(o.authorizer, publicRoutes, fail)
+	})
 	o.strategies = auth.NewRegistry(&o.Auth)
 	o.jobs = cron.NewRegistry(&o.Cron)
 	registerJobs(o.jobs)

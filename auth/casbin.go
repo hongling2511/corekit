@@ -86,25 +86,41 @@ func (c *Casbin) Load(_ context.Context, rules []Rule) error {
 	if err != nil {
 		return err
 	}
+	byType := map[string][][]string{}
 	for _, r := range rules {
-		sec, add := "p", e.AddNamedPolicy
-		if strings.HasPrefix(r.Type, "g") {
-			sec, add = "g", e.AddNamedGroupingPolicy
-		}
 		// casbin takes a rule short of values, which then fails every Allow.
-		def, ok := m[sec][r.Type]
+		def, ok := m[section(r.Type)][r.Type]
 		if !ok {
 			return fmt.Errorf("the model defines no rule type %q", r.Type)
 		}
 		if len(r.Values) != len(def.Tokens) {
 			return fmt.Errorf("a rule of type %q has %d values, not %d", r.Type, len(r.Values), len(def.Tokens))
 		}
-		if _, err := add(r.Type, r.Values); err != nil { // a duplicate is not added, and no error
-			return fmt.Errorf("rule %s, %s: %w", r.Type, strings.Join(r.Values, ", "), err)
+		byType[r.Type] = append(byType[r.Type], r.Values)
+	}
+	// All the rules of a type at once: the role links are built once per type.
+	// Duplicates are added once.
+	for typ, values := range byType {
+		add := e.AddNamedPoliciesEx
+		if section(typ) == "g" {
+			add = e.AddNamedGroupingPoliciesEx
+		}
+		if _, err := add(typ, values); err != nil {
+			return fmt.Errorf("rules of type %q: %w", typ, err)
 		}
 	}
 	c.enforcer.Store(e)
 	return nil
+}
+
+// section returns the model section that defines the rule type typ: "g"
+// (role_definition) for g, g2 and the like, "p" (policy_definition) for the
+// rest.
+func section(typ string) string {
+	if strings.HasPrefix(typ, "g") {
+		return "g"
+	}
+	return "p"
 }
 
 // Allow reports whether the rules let subject perform action on object.
