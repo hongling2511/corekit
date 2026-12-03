@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -294,17 +295,19 @@ func TestGRPCUnregisteredErrorAnswersInternalWithoutDetails(t *testing.T) {
 	assert.Contains(t, lines[0].raw, "10.0.0.7", "the details go to the log")
 }
 
+// Not parallel: the new calls must be refused within the window the slow
+// call keeps open, which load would shrink (see TestMain).
 func TestGRPCServesBesideHTTPAndStopFinishesCallsInFlight(t *testing.T) {
-	t.Parallel()
 	s, base, conn := startGRPC(t, demoRoutes)
 	users, demo := samplev1.NewUserServiceClient(conn), samplev1.NewDemoServiceClient(conn)
 	type answer struct {
 		resp *samplev1.SlowResponse
 		err  error
 	}
+	const wait = "3s" // the window in which the stop is under way
 	done := make(chan answer, 1)
 	go func() {
-		resp, err := demo.Slow(t.Context(), &samplev1.SlowRequest{Wait: "500ms"})
+		resp, err := demo.Slow(t.Context(), &samplev1.SlowRequest{Wait: wait})
 		done <- answer{resp, err}
 	}()
 	s.waitFor(t, "demo slow call waiting", "")
@@ -312,6 +315,21 @@ func TestGRPCServesBesideHTTPAndStopFinishesCallsInFlight(t *testing.T) {
 
 	require.NoError(t, s.Signal(t.Context(), syscall.SIGTERM))
 	s.waitFor(t, "component stopping", "grpc")
+	// The stop has begun: new calls are refused, polled until they are,
+	// while the old call is still in flight.
+	refused := false
+	for deadline := time.Now().Add(2 * time.Second); !refused && time.Now().Before(deadline); {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		_, err := users.GetUser(ctx, &samplev1.GetUserRequest{Id: "42"})
+		cancel()
+		refused = status.Code(err) == codes.Unavailable
+	}
+	assert.True(t, refused, "new calls are refused once the stop has begun")
+	select {
+	case <-done:
+		t.Fatal("the slow call ended before the new calls were refused; the window was missed")
+	default:
+	}
 	var a answer
 	select {
 	case a = <-done:
@@ -321,10 +339,8 @@ func TestGRPCServesBesideHTTPAndStopFinishesCallsInFlight(t *testing.T) {
 	code, events := s.exit(t)
 
 	require.NoError(t, a.err, "the call in flight is answered")
-	assert.Equal(t, "500ms", a.resp.GetWaited())
-	_, err := users.GetUser(t.Context(), &samplev1.GetUserRequest{Id: "42"})
-	assert.Equal(t, codes.Unavailable, status.Code(err), "no new calls once stopped")
-	_, err = http.Get(base + "/users")
+	assert.Equal(t, wait, a.resp.GetWaited())
+	_, err := http.Get(base + "/users")
 	require.Error(t, err)
 	assert.Equal(t, 0, code, s.Stderr())
 	assert.Equal(t, []string{
