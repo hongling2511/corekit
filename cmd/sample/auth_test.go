@@ -231,17 +231,19 @@ func TestRefreshReconfirmsTheUser(t *testing.T) {
 func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		strategy          string
-		basicOK, bearerOK bool
+		strategy                  string
+		basicOK, bearerOK, hmacOK bool
 	}{
-		{"auto", true, true}, // the default
-		{"basic", true, false},
-		{"jwt", false, true},
+		{"auto", true, true, true}, // the default
+		{"basic", true, false, false},
+		{"jwt", false, true, false},
+		{"hmac", false, false, true},
 	} {
 		t.Run(tt.strategy, func(t *testing.T) {
 			_, open, base := startAuth(t, "--auth.strategy="+tt.strategy)
 			ada := createUserWithPassword(t, open, "ada", "correct horse")
 			tok := login(t, base, ada.ID, "correct horse")
+			k := createAPIKey(t, open, ada.ID)
 
 			for scheme, h := range map[string]struct {
 				header []string
@@ -249,6 +251,7 @@ func TestTheConfiguredStrategyChoosesHowRequestsAuthenticate(t *testing.T) {
 			}{
 				"basic":  {basicAuth(ada.ID, "correct horse"), tt.basicOK},
 				"bearer": {bearer(tok), tt.bearerOK},
+				"hmac":   {hmacAuth(t, k, http.MethodGet, base+"/me", "", time.Now()), tt.hmacOK},
 			} {
 				r := request(t, http.MethodGet, base+"/me", "", h.header...)
 				if !h.ok {
@@ -281,9 +284,15 @@ func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
 	s, open, base := startAuth(t, "--log.level=debug") // debug: the store's SQL is logged too
 	ada := createUserWithPassword(t, open, "ada", "correct horse")
 	tok := login(t, base, ada.ID, "correct horse")
+	k := createAPIKey(t, open, ada.ID)
 
-	// Basic checks the password with a query of its own, before the user is known.
-	for scheme, header := range map[string][]string{"bearer": bearer(tok), "basic": basicAuth(ada.ID, "correct horse")} {
+	// Basic checks the password, and hmac looks up the key, with a query of
+	// its own, before the user is known.
+	for scheme, header := range map[string][]string{
+		"bearer": bearer(tok),
+		"basic":  basicAuth(ada.ID, "correct horse"),
+		"hmac":   hmacAuth(t, k, http.MethodGet, base+"/me", "", time.Now()),
+	} {
 		t.Run(scheme, func(t *testing.T) {
 			r := request(t, http.MethodGet, base+"/me", "", header...)
 			require.Equal(t, http.StatusOK, r.Status, r.Raw)
@@ -293,7 +302,7 @@ func TestEveryLogLineOfAnAuthenticatedRequestCarriesTheUserID(t *testing.T) {
 				assert.Equal(t, ada.ID, userIDOf(t, l), l.raw)
 				msgs = append(msgs, l.Msg)
 			}
-			queries := map[string]int{"bearer": 1, "basic": 2} // basic also looks up the password hash
+			queries := map[string]int{"bearer": 1, "basic": 2, "hmac": 2} // basic also looks up the password hash, hmac the key
 			assert.Equal(t, queries[scheme], count(msgs, "sql"), "every query is logged, with the user: %v", msgs)
 			assert.Contains(t, msgs, "http request", "the access log")
 		})
@@ -396,6 +405,7 @@ func TestJWTKeyIsASecretAndChecked(t *testing.T) {
 		{"--auth.jwt.ttl=0s", "auth.jwt.ttl"},
 		{"--auth.jwt.refresh_window=-1s", "auth.jwt.refresh_window"},
 		{"--auth.strategy=", "auth.strategy: must not be empty"},
+		{"--auth.hmac.max_skew=0s", "auth.hmac.max_skew"},
 	} {
 		t.Run(tt.arg, func(t *testing.T) {
 			r := run(t, nil, "config", "print", tt.arg)

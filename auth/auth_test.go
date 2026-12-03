@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -149,4 +151,31 @@ func decodeJWTPayload(t *testing.T, tok string) string {
 	b, err := base64.RawURLEncoding.DecodeString(parts[1])
 	require.NoError(t, err)
 	return string(b)
+}
+
+// TestHMACAcceptsTheREADMEExample checks the worked example of "Signing
+// requests with an API key" in the README.
+func TestHMACAcceptsTheREADMEExample(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	lookup := func(_ context.Context, keyID string) (auth.APIKey, error) {
+		if keyID != "7" {
+			return auth.APIKey{}, errx.ErrUnauthenticated
+		}
+		return auth.APIKey{UserID: "1", Secret: []byte(secret)}, nil
+	}
+	// The example's timestamp is long past: a window wide enough to accept it.
+	s, err := auth.NewHMAC(&auth.HMACOptions{MaxSkew: math.MaxInt64}, lookup)
+	require.NoError(t, err)
+	const body = `{"user_id": "1", "name": "deploy"}`
+	r := httptest.NewRequest(http.MethodPost, "/secrets?dry_run=true", strings.NewReader(body))
+	r.Header.Set("Authorization", "HMAC-SHA256 KeyID=7, Timestamp=1767225600, Signature=6e0492c73a10ead3047b994e14bbf1c30568c77235b14a51c8be67b16e413d19")
+
+	ctx, err := auth.Authenticate(context.Background(), r, s)
+
+	require.NoError(t, err)
+	id, _ := auth.IdentityFrom(ctx)
+	assert.Equal(t, "1", id.UserID)
+	read, err := io.ReadAll(r.Body)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(read), "the body is left to be read again")
 }

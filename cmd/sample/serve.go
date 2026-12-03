@@ -131,7 +131,7 @@ func serveCommand(opts *Options) app.Command {
 					return err
 				}
 				logins = &authHandler{users: userSvc, jwt: jwt}
-				strategy, err := opts.strategies.Build(userSvc.CheckPassword)
+				strategy, err := opts.strategies.Build(auth.Deps{Passwords: userSvc.CheckPassword, APIKeys: apiKeys(secretStore)})
 				if err != nil {
 					return err
 				}
