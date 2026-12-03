@@ -177,6 +177,7 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"auth.jwt.key":            "",
 		"auth.jwt.ttl":            float64(time.Hour),
 		"auth.jwt.refresh_window": float64(24 * time.Hour),
+		"authz.model":             "", // the built-in role-based model
 	}, got)
 }
 

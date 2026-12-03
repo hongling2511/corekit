@@ -100,6 +100,15 @@ linters:
           deny:
             - pkg: github.com/golang-jwt/
               desc: golang-jwt is used only in auth; issue and verify tokens with auth.JWT
+        # casbin stays in auth, which evaluates the authorization model; its types never reach auth's API.
+        casbin-only-in-auth:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/auth/**"
+          deny:
+            - pkg: github.com/casbin/
+              desc: casbin is used only in auth; authorize through auth.Authorizer (auth.Casbin is one)
         # asynq stays in worker, which runs the task queue; its types are not in worker's API.
         asynq-only-in-worker:
           list-mode: lax
