@@ -1,0 +1,11 @@
+# buf lints the proto files, checks them for breaking changes against main
+# and generates their Go code (buf.gen.yaml); `make lint` and `make gen` run it.
+version: v2
+modules:
+  - path: cmd/sample/proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - FILE

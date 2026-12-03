@@ -32,6 +32,19 @@ linters:
           deny:
             - pkg: github.com/gin-gonic/
               desc: gin is used only in middleware, httpx and HTTP handlers
+        # gRPC stays in grpcx and the sample, whose generated code, services and
+        # tests use it; grpcx's API shows only *grpc.ServiceDesc, in RegisterService.
+        grpc-only-in-grpcx:
+          list-mode: lax
+          files:
+            - $all
+            - "!${config-path}/grpcx/**"
+            - "!${config-path}/cmd/sample/**"
+          deny:
+            - pkg: google.golang.org/grpc
+              desc: gRPC is used only in grpcx and gRPC services; serve them with grpcx.Server
+            - pkg: google.golang.org/genproto/
+              desc: the google.rpc types are used only in grpcx, which builds the error details
         # OpenTelemetry stays in obs, which traces; middleware takes its tracer through an interface.
         otel-only-in-obs:
           list-mode: lax

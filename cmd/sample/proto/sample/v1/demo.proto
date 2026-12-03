@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package sample.v1;
+
+option go_package = "github.com/hongling2511/corekit/cmd/sample/gen/sample/v1;samplev1";
+
+// DemoService demonstrates how the gRPC server answers a panic, an
+// unregistered error and a slow call. serve registers it only with the
+// demo routes on (SAMPLE_DEMO_ROUTES), like the HTTP routes under /demo.
+service DemoService {
+  // Panic panics.
+  rpc Panic(PanicRequest) returns (PanicResponse);
+  // Error fails with an error that has no registered code.
+  rpc Error(ErrorRequest) returns (ErrorResponse);
+  // Slow answers after the wait it is given, such as "300ms".
+  rpc Slow(SlowRequest) returns (SlowResponse);
+}
+
+message PanicRequest {}
+
+message PanicResponse {}
+
+message ErrorRequest {}
+
+message ErrorResponse {}
+
+message SlowRequest {
+  string wait = 1;
+}
+
+message SlowResponse {
+  string waited = 1;
+}

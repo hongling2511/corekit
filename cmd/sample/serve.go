@@ -16,7 +16,9 @@ import (
 
 	"github.com/hongling2511/corekit/app"
 	"github.com/hongling2511/corekit/auth"
+	samplev1 "github.com/hongling2511/corekit/cmd/sample/gen/sample/v1"
 	"github.com/hongling2511/corekit/db"
+	"github.com/hongling2511/corekit/grpcx"
 	"github.com/hongling2511/corekit/httpx"
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
@@ -125,14 +127,14 @@ func serveCommand(opts *Options) app.Command {
 			// Authentication, and the routes that hand out tokens, only with
 			// the auth middleware: Options.Validate then ensured the key.
 			var logins *authHandler
+			var strategy auth.Strategy // nil: calls are not authenticated
 			if opts.authEnabled() {
 				jwt, err := auth.NewJWT(&opts.Auth.JWT)
 				if err != nil {
 					return err
 				}
 				logins = &authHandler{users: userSvc, jwt: jwt}
-				strategy, err := opts.strategies.Build(auth.Deps{Passwords: userSvc.CheckPassword, APIKeys: apiKeys(secretStore)})
-				if err != nil {
+				if strategy, err = opts.strategies.Build(auth.Deps{Passwords: userSvc.CheckPassword, APIKeys: apiKeys(secretStore)}); err != nil {
 					return err
 				}
 				opts.middlewares.SetAuthenticator(func(ctx context.Context, r *http.Request) (context.Context, error) {
@@ -196,6 +198,17 @@ func serveCommand(opts *Options) app.Command {
 				components = append(components, newWorker(opts, rdb, tracer, metrics, demo))
 			}
 			components = append(components, server)
+			if opts.GRPC.Enabled() {
+				// The gRPC server serves the same service layer as the HTTP
+				// server, beside it, and authenticates calls with the same
+				// strategy when the auth middleware is enabled.
+				rpc := grpcx.New(&opts.GRPC, tracer, metrics, strategy)
+				samplev1.RegisterUserServiceServer(rpc, &userGRPC{svc: userSvc})
+				if demo {
+					samplev1.RegisterDemoServiceServer(rpc, demoGRPC{})
+				}
+				components = append(components, rpc)
+			}
 			if opts.WithCron {
 				scheduler, err := newScheduler(opts, rdb, tracer, metrics, tx)
 				if err != nil {
