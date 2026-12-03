@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"sync/atomic"
 
 	"google.golang.org/grpc"
 
@@ -27,8 +28,9 @@ import (
 
 // Server is a gRPC server component.
 type Server struct {
-	opts Options
-	srv  *grpc.Server
+	opts     Options
+	srv      *grpc.Server
+	stopping atomic.Bool // the server is stopping at once, cancelling the calls in flight
 }
 
 // New returns a server configured by opts. Every call runs behind the
@@ -39,12 +41,14 @@ type Server struct {
 // middleware authenticates requests (see authenticate); with nil, calls
 // are not authenticated.
 func New(opts *Options, tracer *obs.Tracer, m *obs.Metrics, strategy auth.Strategy) *Server {
-	chain := []grpc.UnaryServerInterceptor{recovery, tracing(tracer), accessLog, metrics(m)}
+	s := &Server{opts: *opts}
+	chain := []grpc.UnaryServerInterceptor{recovery(&s.stopping), tracing(tracer), accessLog, metrics(m)}
 	if strategy != nil {
 		chain = append(chain, authenticate(strategy))
 	}
 	chain = append(chain, answer)
-	return &Server{opts: *opts, srv: grpc.NewServer(grpc.ChainUnaryInterceptor(chain...), grpc.StreamInterceptor(refuseStreams))}
+	s.srv = grpc.NewServer(grpc.ChainUnaryInterceptor(chain...), grpc.StreamInterceptor(refuseStreams))
+	return s
 }
 
 // RegisterService registers a service and its implementation, as the
@@ -58,6 +62,9 @@ func (s *Server) Name() string { return "grpc" }
 // Start listens on the configured address and serves until Stop, or until
 // ctx is cancelled, which stops the server at once.
 func (s *Server) Start(ctx context.Context) error {
+	if !s.opts.Enabled() {
+		return errors.New("grpc.addr: empty; a server without an address serves nothing")
+	}
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", s.opts.Addr)
 	if err != nil {
 		return err
@@ -68,6 +75,7 @@ func (s *Server) Start(ctx context.Context) error {
 	select {
 	case err = <-served:
 	case <-ctx.Done():
+		s.stopping.Store(true)
 		s.srv.Stop()
 		err = <-served
 	}
@@ -90,6 +98,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		s.stopping.Store(true)
 		s.srv.Stop()
 		<-done
 		return ctx.Err()

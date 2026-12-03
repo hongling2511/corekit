@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -35,8 +36,12 @@ const ErrorDomain = "corekit"
 
 // call is the state the interceptors of one call share: the latest context
 // an interceptor derived, which the outer ones log with once the call ends,
-// as httpx's middlewares log with the request's latest context.
-type call struct{ ctx context.Context }
+// as httpx's middlewares log with the request's latest context; and whether
+// the server is stopping at once, cancelling the calls in flight.
+type call struct {
+	ctx      context.Context
+	stopping *atomic.Bool
+}
 
 type callKey struct{}
 
@@ -58,16 +63,27 @@ func latest(ctx context.Context) context.Context {
 
 // recovery is the outermost interceptor. It turns a panic in the rest of
 // the chain into the failure for errx.ErrInternal (see failure), logging the
-// panic and its stack. The server keeps serving.
-func recovery(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
-	ctx = context.WithValue(ctx, callKey{}, &call{ctx: ctx})
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(latest(ctx), "panic recovered", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-			resp, err = nil, failure(latest(ctx), errx.ErrInternal.Wrap(fmt.Errorf("panic: %v", r), "recovered"))
-		}
-	}()
-	return handler(ctx, req)
+// panic and its stack. The server keeps serving. stopping tells whether the
+// server is stopping at once.
+func recovery(stopping *atomic.Bool) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+		ctx = context.WithValue(ctx, callKey{}, &call{ctx: ctx, stopping: stopping})
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(latest(ctx), "panic recovered", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				resp, err = nil, failure(latest(ctx), errx.ErrInternal.Wrap(fmt.Errorf("panic: %v", r), "recovered"))
+			}
+		}()
+		return handler(ctx, req)
+	}
+}
+
+// clientGone reports whether the call's context was cancelled by its
+// client: gRPC cancels it too when the server stops at once, which is not
+// the client's doing.
+func clientGone(ctx context.Context) bool {
+	c, ok := ctx.Value(callKey{}).(*call)
+	return errors.Is(ctx.Err(), context.Canceled) && (!ok || !c.stopping.Load())
 }
 
 // answer is the innermost interceptor: it answers the handler's error with
@@ -84,8 +100,9 @@ func answer(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.
 // gives the gRPC code (errx.Code.GRPCCode) and the message, and an ErrorInfo
 // detail carries the business code and the trace ID. An error without a
 // registered code answers as errx.ErrInternal; one that is the call's own
-// deadline or cancellation answers as errx.ErrRequestTimeout or
-// errx.ErrClientClosedRequest. The error itself, with its internal details,
+// deadline answers as errx.ErrRequestTimeout, and its cancellation by the
+// client as errx.ErrClientClosedRequest (a cancellation by the server
+// stopping at once stays errx.ErrInternal). The error itself, with its internal details,
 // goes only to the log.
 func failure(ctx context.Context, err error) error {
 	code := errx.Translate(err)
@@ -93,7 +110,7 @@ func failure(ctx context.Context, err error) error {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded):
 			code = errx.ErrRequestTimeout
-		case errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled):
+		case errors.Is(err, context.Canceled) && clientGone(ctx):
 			code = errx.ErrClientClosedRequest
 		}
 	}
