@@ -22,7 +22,14 @@ import (
 //   - http_server_requests_total{method, route, status}
 //   - http_server_request_duration_seconds{method, route, status} (histogram)
 //
-// route is the route template, "" when no route matched; the task
+// route is the route template, "" when no route matched; the gRPC call
+// metrics:
+//
+//   - grpc_server_requests_total{method, code}
+//   - grpc_server_request_duration_seconds{method, code} (histogram)
+//
+// method is the full method, such as /pkg.Service/Method, and code the
+// gRPC status code's name, such as OK or NotFound; the task
 // metrics of a task worker:
 //
 //   - worker_tasks_total{type, result}
@@ -41,15 +48,18 @@ type Metrics struct {
 	reg          *prometheus.Registry
 	requests     *prometheus.CounterVec
 	duration     *prometheus.HistogramVec
+	grpcCalls    *prometheus.CounterVec
+	grpcDuration *prometheus.HistogramVec
 	tasks        *prometheus.CounterVec
 	taskDuration *prometheus.HistogramVec
 	cronRuns     *prometheus.CounterVec
 	cronDuration *prometheus.HistogramVec
 }
 
-// NewMetrics returns a process's metrics, with no request, task or job run recorded yet.
+// NewMetrics returns a process's metrics, with no request, call, task or job run recorded yet.
 func NewMetrics() *Metrics {
 	labels := []string{"method", "route", "status"}
+	grpcLabels := []string{"method", "code"}
 	taskLabels := []string{"type", "result"}
 	cronLabels := []string{"job", "result"}
 	m := &Metrics{
@@ -63,6 +73,15 @@ func NewMetrics() *Metrics {
 			Help:    "Time to serve an HTTP request, by method, route template and status.",
 			Buckets: prometheus.DefBuckets,
 		}, labels),
+		grpcCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "grpc_server_requests_total",
+			Help: "gRPC calls served, by full method and status code.",
+		}, grpcLabels),
+		grpcDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "grpc_server_request_duration_seconds",
+			Help:    "Time to serve a gRPC call, by full method and status code.",
+			Buckets: prometheus.DefBuckets,
+		}, grpcLabels),
 		tasks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "worker_tasks_total",
 			Help: "Task runs, by task type and result (success or failure).",
@@ -83,7 +102,7 @@ func NewMetrics() *Metrics {
 		}, cronLabels),
 	}
 	m.reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		m.requests, m.duration, m.tasks, m.taskDuration, m.cronRuns, m.cronDuration)
+		m.requests, m.duration, m.grpcCalls, m.grpcDuration, m.tasks, m.taskDuration, m.cronRuns, m.cronDuration)
 	return m
 }
 
@@ -103,6 +122,13 @@ func (m *Metrics) RecordHTTPRequest(_ context.Context, method, route string, sta
 	code := strconv.Itoa(status)
 	m.requests.WithLabelValues(method, route, code).Inc()
 	m.duration.WithLabelValues(method, route, code).Observe(d.Seconds())
+}
+
+// RecordGRPCCall adds one finished gRPC call of the full method method,
+// which ended with the status code named code.
+func (m *Metrics) RecordGRPCCall(_ context.Context, method, code string, d time.Duration) {
+	m.grpcCalls.WithLabelValues(method, code).Inc()
+	m.grpcDuration.WithLabelValues(method, code).Observe(d.Seconds())
 }
 
 // RecordCronRun adds one finished run of the cron job job, which ended with

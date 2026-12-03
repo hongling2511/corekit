@@ -136,6 +136,7 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"http.idle_timeout":       float64(120 * time.Second),
 		"http.tls.cert_file":      "",
 		"http.tls.key_file":       "",
+		"grpc.addr":               "", // no gRPC server
 		"admin.addr":              ":8081",
 		"admin.pprof":             true,
 		"admin.readiness_timeout": float64(time.Second),
