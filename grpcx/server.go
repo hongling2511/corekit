@@ -85,9 +85,11 @@ func (s *Server) Start(ctx context.Context) error {
 	return err
 }
 
-// Stop stops accepting connections and waits for the RPCs in flight to
-// finish; when ctx is done first, it cancels them and closes the
-// connections.
+// Stop stops accepting connections and waits for the calls in flight to
+// finish. When ctx is done first it closes every connection, which cancels
+// the calls in flight and cuts their clients off with Unavailable, and
+// returns ctx's error at once: a handler that ignores its context finishes
+// on its own, unwaited.
 func (s *Server) Stop(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
@@ -99,8 +101,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		s.stopping.Store(true)
-		s.srv.Stop()
-		<-done
+		s.srv.Stop() // does not wait for the handlers, nor does Stop now
 		return ctx.Err()
 	}
 }

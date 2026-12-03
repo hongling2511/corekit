@@ -157,8 +157,8 @@ func incomingHeader(ctx context.Context) http.Header {
 }
 
 // accessLog logs one "grpc request" record per call, with the call's latest
-// context, so the record carries the trace ID and the caller's identity. A
-// call whose handler panics is logged with Internal, what recovery answers.
+// context, so the record carries the trace ID and the caller's identity, and
+// with the server's outcome as its code (see finalCode).
 func accessLog(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 	began := time.Now()
 	panicked := true
@@ -195,8 +195,8 @@ func authenticate(strategy auth.Strategy) grpc.UnaryServerInterceptor {
 	}
 }
 
-// metrics records every call into m, with the code the caller gets (see
-// accessLog).
+// metrics records every call into m, with the server's outcome as its code
+// (see finalCode).
 func metrics(m *obs.Metrics) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 		began := time.Now()
@@ -210,8 +210,10 @@ func metrics(m *obs.Metrics) grpc.UnaryServerInterceptor {
 	}
 }
 
-// finalCode is the code the caller gets for a call that ended with err, a
-// status: Internal when it panicked.
+// finalCode is the server's outcome of a call that ended with err, a
+// status: the code it answered, Internal when it panicked. The caller may
+// see another one its own side produced, such as DeadlineExceeded when its
+// deadline passed first or Unavailable when the connection was cut.
 func finalCode(err error, panicked bool) codes.Code {
 	if panicked {
 		return codes.Internal
