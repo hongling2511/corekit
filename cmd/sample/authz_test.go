@@ -164,6 +164,21 @@ func TestOnlyAdminsManageTheRules(t *testing.T) {
 	testkit.AssertOK(t, z.as(t, "ada", http.MethodGet, "/authz/rules", ""), nil)
 }
 
+func TestABroadRuleForAnotherRoleDoesNotOpenTheRuleManagement(t *testing.T) {
+	t.Parallel()
+	z := startAuthz(t, mysqlDriver, map[string]string{"root": "admin", "ada": "member", "bob": ""})
+	ada := z.users["ada"].ID
+
+	// Every path, every method, for members.
+	z.addRule(t, "root", "p", "member", "/*", "*")
+	testkit.AssertOK(t, z.as(t, "ada", http.MethodDelete, "/users/"+z.users["bob"].ID, ""), nil) // the rule is in force
+
+	assertPermissionDenied(t, z.as(t, "ada", http.MethodGet, "/authz/rules", ""))
+	assertPermissionDenied(t, z.as(t, "ada", http.MethodPost, "/authz/rules", `{"type": "g", "values": ["`+ada+`", "admin"]}`))
+	assertPermissionDenied(t, z.as(t, "ada", http.MethodDelete, "/authz/rules/1", ""))
+	testkit.AssertOK(t, z.as(t, "root", http.MethodGet, "/authz/rules", ""), nil)
+}
+
 func TestARuleTheModelDoesNotTakeIsRejectedAndNotStored(t *testing.T) {
 	t.Parallel()
 	z := startAuthz(t, mysqlDriver, map[string]string{"root": "admin"})

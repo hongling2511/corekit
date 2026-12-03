@@ -152,7 +152,7 @@ func serveCommand(opts *Options) app.Command {
 					return err
 				}
 				opts.authorizer = authorizer
-				authzRules = &authzHandler{svc: svc}
+				authzRules = &authzHandler{svc: svc, authorizer: authorizer, fail: httpx.Fail}
 			}
 			optional, err := opts.middlewares.Build(httpx.Fail)
 			if err != nil {

@@ -5,6 +5,7 @@ import (
 	_ "embed" // the default model
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -76,27 +77,46 @@ func NewCasbin(ctx context.Context, opts *AuthzOptions) (*Casbin, error) {
 
 // Load replaces the rules with rules. A rule of a type the model does not
 // define, or with another number of values than its type has, is an error,
-// and Load then keeps the rules it had.
+// and Load then keeps the rules it had. Load copies the rules: the caller
+// may reuse rules and their values once it returns.
 func (c *Casbin) Load(_ context.Context, rules []Rule) error {
-	m, err := model.NewModelFromString(c.model)
+	e, err := c.build(rules)
 	if err != nil {
 		return err
 	}
+	c.enforcer.Store(e)
+	return nil
+}
+
+// Check reports the error Load would return for rules, without loading
+// them: the rules in force stay so.
+func (c *Casbin) Check(_ context.Context, rules []Rule) error {
+	_, err := c.build(rules)
+	return err
+}
+
+// build returns an enforcer of the model holding copies of rules.
+func (c *Casbin) build(rules []Rule) (*casbin.Enforcer, error) {
+	m, err := model.NewModelFromString(c.model)
+	if err != nil {
+		return nil, err
+	}
 	e, err := casbin.NewEnforcer(m)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byType := map[string][][]string{}
 	for _, r := range rules {
 		// casbin takes a rule short of values, which then fails every Allow.
 		def, ok := m[section(r.Type)][r.Type]
 		if !ok {
-			return fmt.Errorf("the model defines no rule type %q", r.Type)
+			return nil, fmt.Errorf("the model defines no rule type %q", r.Type)
 		}
 		if len(r.Values) != len(def.Tokens) {
-			return fmt.Errorf("a rule of type %q has %d values, not %d", r.Type, len(r.Values), len(def.Tokens))
+			return nil, fmt.Errorf("a rule of type %q has %d values, not %d", r.Type, len(r.Values), len(def.Tokens))
 		}
-		byType[r.Type] = append(byType[r.Type], r.Values)
+		// A copy: casbin keeps the slice it is given.
+		byType[r.Type] = append(byType[r.Type], slices.Clone(r.Values))
 	}
 	// All the rules of a type at once: the role links are built once per type.
 	// Duplicates are added once.
@@ -106,11 +126,10 @@ func (c *Casbin) Load(_ context.Context, rules []Rule) error {
 			add = e.AddNamedGroupingPoliciesEx
 		}
 		if _, err := add(typ, values); err != nil {
-			return fmt.Errorf("rules of type %q: %w", typ, err)
+			return nil, fmt.Errorf("rules of type %q: %w", typ, err)
 		}
 	}
-	c.enforcer.Store(e)
-	return nil
+	return e, nil
 }
 
 // section returns the model section that defines the rule type typ: "g"

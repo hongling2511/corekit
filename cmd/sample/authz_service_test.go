@@ -74,3 +74,37 @@ func TestServiceKeepsTheRulesInForceWhenAChangeFailsToCommit(t *testing.T) {
 		assert.Equal(t, want, allowed, "user %s", user)
 	}
 }
+
+// probedCommit is a transactor that, once fn succeeds and before the
+// commit, runs probe: what a request racing the commit would see.
+type probedCommit struct{ probe func() }
+
+func (p probedCommit) Transaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	p.probe()
+	return nil
+}
+
+func TestServicePublishesAChangeOnlyOnceItCommits(t *testing.T) {
+	ctx := context.Background()
+	store := &fakeAuthzRuleStore{}
+	_, _ = store.Create(ctx, AuthzRule{Type: "p", Values: []string{"admin", "/*", "*"}})
+	authorizer, err := auth.NewCasbin(ctx, auth.NewAuthzOptions())
+	require.NoError(t, err)
+	isAdmin := func() bool {
+		ok, err := authorizer.Allow(ctx, "2", "/users", "GET")
+		require.NoError(t, err)
+		return ok
+	}
+	var beforeCommit bool
+	svc := newAuthzService(probedCommit{probe: func() { beforeCommit = isAdmin() }}, store, authorizer)
+	require.NoError(t, svc.Load(ctx))
+
+	_, err = svc.Add(ctx, AuthzRule{Type: "g", Values: []string{"2", "admin"}})
+	require.NoError(t, err)
+
+	assert.False(t, beforeCommit, "the uncommitted grant was in force")
+	assert.True(t, isAdmin(), "the committed grant is in force")
+}

@@ -29,16 +29,37 @@ func authorize(a auth.Authorizer, public []string, fail middleware.FailFunc) gin
 	}
 }
 
-// authzHandler manages the authorization rules; the rules themselves
-// decide who may call it (the seeded admin role).
+// manageObject and manageAction are the permission the rule management
+// routes require besides that of their path: an object no path matches, so
+// a rule that grants a role every path does not grant it. The seeded admin
+// role holds it.
+const (
+	manageObject = "authz:rules"
+	manageAction = "manage"
+)
+
+// authzHandler manages the authorization rules; only users the authorizer
+// grants manageAction on manageObject may call it.
 type authzHandler struct {
-	svc *authzService
+	svc        *authzService
+	authorizer auth.Authorizer
+	fail       middleware.FailFunc
 }
 
 func (h *authzHandler) routes(r gin.IRouter) {
-	r.GET("/authz/rules", h.list)
-	r.POST("/authz/rules", h.create)
-	r.DELETE("/authz/rules/:id", h.delete)
+	g := r.Group("/authz/rules", h.requireManage)
+	g.GET("", h.list)
+	g.POST("", h.create)
+	g.DELETE("/:id", h.delete)
+}
+
+// requireManage lets through only users granted the management permission.
+func (h *authzHandler) requireManage(c *gin.Context) {
+	if err := auth.Authorize(c.Request.Context(), h.authorizer, manageObject, manageAction); err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.Next()
 }
 
 func (h *authzHandler) list(c *gin.Context) {

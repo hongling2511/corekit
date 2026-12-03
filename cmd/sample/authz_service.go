@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -19,9 +18,11 @@ type AuthzRule struct {
 	Values []string `json:"values"`
 }
 
-// ruleLoader replaces the rules authorization evaluates; auth.Casbin is one.
+// ruleLoader replaces the rules authorization evaluates, and checks rules
+// without loading them; auth.Casbin is one.
 type ruleLoader interface {
 	Load(ctx context.Context, rules []auth.Rule) error
+	Check(ctx context.Context, rules []auth.Rule) error
 }
 
 // authzService manages the authorization rules: they live in the store and
@@ -33,7 +34,6 @@ type authzService struct {
 	tx     transactor
 	store  authzRuleStore
 	loader ruleLoader
-	loaded []auth.Rule // the rules in force: the last that loaded and committed
 }
 
 func newAuthzService(tx transactor, store authzRuleStore, loader ruleLoader) *authzService {
@@ -51,7 +51,6 @@ func (s *authzService) Load(ctx context.Context) error {
 	if err := s.loader.Load(ctx, rules); err != nil {
 		return fmt.Errorf("load authorization rules: %w", err)
 	}
-	s.loaded = rules
 	return nil
 }
 
@@ -89,10 +88,10 @@ func (s *authzService) Delete(ctx context.Context, id string) error {
 	return s.change(ctx, func(ctx context.Context) error { return s.store.Delete(ctx, id) })
 }
 
-// change makes the change f in a transaction and loads the rules as they
-// are then; the change commits only when they load, and rules that do not
-// are errx.ErrBind. Should the commit fail after the load, the rules in
-// force before are loaded back.
+// change makes the change f in a transaction, which commits only when the
+// rules as they are then would load (else errx.ErrBind), and loads them
+// once it has committed: no request is decided by rules that are not
+// committed.
 func (s *authzService) change(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,18 +104,17 @@ func (s *authzService) change(ctx context.Context, f func(ctx context.Context) e
 		if rules, err = s.stored(ctx); err != nil {
 			return err
 		}
-		if err := s.loader.Load(ctx, rules); err != nil {
-			rules = nil
-			return errx.ErrBind.Wrap(err, "load authorization rules")
+		if err := s.loader.Check(ctx, rules); err != nil {
+			return errx.ErrBind.Wrap(err, "check authorization rules")
 		}
 		return nil
 	})
-	switch {
-	case err == nil:
-		s.loaded = rules
-	case rules != nil: // loaded, not committed
-		// They loaded once, so they load again.
-		err = errors.Join(err, s.loader.Load(context.WithoutCancel(ctx), s.loaded))
+	if err != nil {
+		return err
 	}
-	return err
+	// They passed the check, so they load.
+	if err := s.loader.Load(context.WithoutCancel(ctx), rules); err != nil {
+		return fmt.Errorf("load authorization rules: %w", err)
+	}
+	return nil
 }
