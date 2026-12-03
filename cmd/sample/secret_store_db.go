@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -35,9 +37,10 @@ func violatesSecretUserFK(err error) bool {
 
 // secretRow is a row of the secrets table.
 type secretRow struct {
-	ID     uint64 `gorm:"primaryKey"`
-	UserID uint64
-	Name   string
+	ID         uint64 `gorm:"primaryKey"`
+	UserID     uint64
+	Name       string
+	SigningKey string
 }
 
 func (secretRow) TableName() string { return "secrets" }
@@ -88,7 +91,7 @@ func (s *secretDBStore) Create(ctx context.Context, userID, name string) (Secret
 	if !ok {
 		return Secret{}, ErrUserNotFound.Wrap(nil, "user "+userID)
 	}
-	r := secretRow{UserID: owner, Name: name}
+	r := secretRow{UserID: owner, Name: name, SigningKey: newSigningKey()}
 	if err := s.tx.Conn(ctx).Create(&r).Error; err != nil {
 		// The user's row is gone: deleted, maybe, since the caller checked.
 		if violatesSecretUserFK(err) {
@@ -96,7 +99,35 @@ func (s *secretDBStore) Create(ctx context.Context, userID, name string) (Secret
 		}
 		return Secret{}, dbError(ctx, err, "create secret")
 	}
-	return r.secret(), nil
+	created := r.secret()
+	created.Key = r.SigningKey // shown once, at creation
+	return created, nil
+}
+
+// newSigningKey returns a new random signing key: 32 bytes, in hex.
+func newSigningKey() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails; see crypto/rand.Read
+	return hex.EncodeToString(b)
+}
+
+// SigningKey returns the user and signing key of the secret with id, or
+// ErrSecretNotFound when there is none, it has expired by now or it has no
+// key.
+func (s *secretDBStore) SigningKey(ctx context.Context, id string, now time.Time) (userID, key string, err error) {
+	pk, ok := parseID(id)
+	if !ok {
+		return "", "", ErrSecretNotFound.Wrap(nil, "secret "+id)
+	}
+	var r secretRow
+	err = s.tx.Conn(ctx).Where("signing_key <> '' AND (expires_at IS NULL OR expires_at > ?)", now).Take(&r, pk).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", ErrSecretNotFound.Wrap(nil, "secret "+id)
+	}
+	if err != nil {
+		return "", "", dbError(ctx, err, "get signing key of secret "+id)
+	}
+	return strconv.FormatUint(r.UserID, 10), r.SigningKey, nil
 }
 
 func (s *secretDBStore) Rename(ctx context.Context, id, name string) error {
