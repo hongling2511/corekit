@@ -4,8 +4,9 @@
 //
 // A Strategy takes a context and an *http.Request and returns an Identity
 // or an error; it knows nothing of gin, so HTTP middleware and gRPC
-// interceptors can share it. The built-ins are Basic, JWT and Auto, which
-// picks one of several strategies by the request's Authorization scheme.
+// interceptors can share it. The built-ins are Basic, JWT, HMAC (requests
+// signed with an API key) and Auto, which picks one of several strategies
+// by the request's Authorization scheme.
 // Strategies are registered by name on a Registry and the configuration
 // (auth.strategy) chooses one.
 package auth
@@ -50,13 +51,16 @@ func IdentityFrom(ctx context.Context) (Identity, bool) {
 // with its context or the request's, is
 // held until the outcome is known (see log.Hold): it then carries the
 // identity when s accepts r, and no user when it does not, never a name
-// the request merely claims.
+// the request merely claims. A strategy that reads the body (such as HMAC)
+// leaves r.Body to be read again.
 func Authenticate(ctx context.Context, r *http.Request, s Strategy) (context.Context, error) {
 	held, release := log.Hold(ctx)
 	out := ctx
 	defer func() { release(out) }()
 	// The request too: a strategy may log with r.Context().
-	id, err := s.Authenticate(held, r.WithContext(held))
+	rr := r.WithContext(held)
+	id, err := s.Authenticate(held, rr)
+	r.Body = rr.Body // what a strategy that read the body put back
 	if err != nil {
 		return ctx, err
 	}
