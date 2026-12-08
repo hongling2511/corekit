@@ -1,6 +1,6 @@
 // Command sample is the corekit sample binary. Its options object composes
 // the library's log, shutdown, HTTP, middleware, authentication,
-// management, tracing, database, Redis, task worker and scheduler options
+// authorization, management, tracing, database, Redis, task worker and scheduler options
 // blocks with fields of its own.
 package main
 
@@ -40,6 +40,9 @@ var ErrUserNotFound = errx.Register(110001, http.StatusNotFound, "user not found
 // ErrSecretNotFound is the error of a secret ID that names no secret.
 var ErrSecretNotFound = errx.Register(110002, http.StatusNotFound, "secret not found")
 
+// ErrAuthzRuleNotFound is the error of a rule ID that names no authorization rule.
+var ErrAuthzRuleNotFound = errx.Register(110003, http.StatusNotFound, "authorization rule not found")
+
 // Options is the sample's options object. The start-up pipeline declares,
 // completes and validates its blocks; its own methods cover only the token,
 // with_cron and the JWT key auth needs.
@@ -49,6 +52,7 @@ type Options struct {
 	HTTP       httpx.Options       `mapstructure:"http"`
 	Middleware middleware.Options  `mapstructure:"middleware"`
 	Auth       auth.Options        `mapstructure:"auth"`
+	Authz      auth.AuthzOptions   `mapstructure:"authz"`
 	Admin      obs.AdminOptions    `mapstructure:"admin"`
 	Tracing    obs.TracingOptions  `mapstructure:"tracing"`
 	DB         db.Options          `mapstructure:"db"`
@@ -63,7 +67,12 @@ type Options struct {
 	middlewares *middleware.Registry // the optional middlewares; the middleware block checks middleware.enabled against it
 	strategies  *auth.Registry       // the authentication strategies; the auth block checks auth.strategy against it
 	jobs        *cron.Registry       // the scheduled jobs; the cron block checks cron.jobs against it
+	authorizer  auth.Authorizer      // what the optional middleware authz asks; serve sets it before building the middlewares
 }
+
+// publicRoutes are the routes the auth and authz middlewares let through:
+// those that hand out tokens.
+var publicRoutes = []string{"/login", "/refresh"}
 
 func newOptions() *Options {
 	o := &Options{
@@ -72,6 +81,7 @@ func newOptions() *Options {
 		HTTP:       *httpx.NewOptions(),
 		Middleware: *middleware.NewOptions(),
 		Auth:       *auth.NewOptions(),
+		Authz:      *auth.NewAuthzOptions(),
 		Admin:      *obs.NewAdminOptions(),
 		Tracing:    *obs.NewTracingOptions(),
 		DB:         *db.NewOptions(),
@@ -81,6 +91,12 @@ func newOptions() *Options {
 	}
 	o.middlewares = middleware.NewRegistry(&o.Middleware)
 	o.middlewares.Register("served_by", servedBy)
+	o.middlewares.Register("authz", func(fail middleware.FailFunc) gin.HandlerFunc {
+		if o.authorizer == nil {
+			panic("authz is enabled but no authorizer was set before the middlewares were built")
+		}
+		return authorize(o.authorizer, publicRoutes, fail)
+	})
 	o.strategies = auth.NewRegistry(&o.Auth)
 	o.jobs = cron.NewRegistry(&o.Cron)
 	registerJobs(o.jobs)
@@ -98,7 +114,8 @@ func (o *Options) Complete() error { return nil }
 // Validate reports with_cron without redis.addr: the scheduler's job
 // claims live in Redis; and requires auth.jwt.key once the auth middleware
 // is enabled: the login route issues tokens with it. Without auth no key is
-// needed.
+// needed. The authz middleware needs auth before it: it authorizes the
+// identity auth finds.
 func (o *Options) Validate() error {
 	var errs []error
 	if o.WithCron && o.Redis.Addr == "" {
@@ -107,8 +124,14 @@ func (o *Options) Validate() error {
 	if o.authEnabled() && o.Auth.JWT.Key == "" {
 		errs = append(errs, errors.New("auth.jwt.key: must be set when middleware.enabled includes auth; the login route issues tokens with it"))
 	}
+	if i := slices.Index(o.Middleware.Enabled, "authz"); i >= 0 && !slices.Contains(o.Middleware.Enabled[:i], "auth") {
+		errs = append(errs, errors.New("middleware.enabled: authz needs auth before it; it authorizes the identity auth finds"))
+	}
 	return errors.Join(errs...)
 }
+
+// authzEnabled tells whether the authz middleware is enabled.
+func (o *Options) authzEnabled() bool { return slices.Contains(o.Middleware.Enabled, "authz") }
 
 // authEnabled tells whether the auth middleware is enabled.
 func (o *Options) authEnabled() bool { return slices.Contains(o.Middleware.Enabled, "auth") }

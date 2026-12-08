@@ -178,6 +178,7 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"auth.jwt.ttl":            float64(time.Hour),
 		"auth.jwt.refresh_window": float64(24 * time.Hour),
 		"auth.hmac.max_skew":      float64(5 * time.Minute),
+		"authz.model":             "", // the built-in role-based model
 	}, got)
 }
 
