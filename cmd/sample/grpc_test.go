@@ -199,6 +199,8 @@ func TestGRPCCallsAuthenticateWithTheSameStrategyAsHTTP(t *testing.T) {
 	users := samplev1.NewUserServiceClient(s.dial(t))
 	ada := createUserWithPassword(t, open, "ada", "correct horse")
 	tok := login(t, base, ada.ID, "correct horse")
+	k := createAPIKey(t, open, ada.ID)
+	const getUser = "/sample.v1.UserService/GetUser" // a call signs POST and its full method name
 	get := func(header ...string) (*samplev1.GetUserResponse, error) {
 		ctx := t.Context()
 		if len(header) > 0 {
@@ -208,10 +210,12 @@ func TestGRPCCallsAuthenticateWithTheSameStrategyAsHTTP(t *testing.T) {
 	}
 
 	for name, header := range map[string][]string{
-		"no credentials":  nil,
-		"malformed token": {"authorization", "Bearer not-a-jwt"},
-		"wrong password":  basicAuth(ada.ID, "wrong"),
-		"unknown scheme":  {"authorization", "Digest " + tok.Token},
+		"no credentials":                 nil,
+		"malformed token":                {"authorization", "Bearer not-a-jwt"},
+		"wrong password":                 basicAuth(ada.ID, "wrong"),
+		"unknown scheme":                 {"authorization", "Digest " + tok.Token},
+		"hmac signed for another method": hmacAuth(t, k, http.MethodPost, "/sample.v1.UserService/ListUsers", "", time.Now()),
+		"hmac signed for GET":            hmacAuth(t, k, http.MethodGet, getUser, "", time.Now()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := get(header...)
@@ -225,6 +229,7 @@ func TestGRPCCallsAuthenticateWithTheSameStrategyAsHTTP(t *testing.T) {
 	for name, header := range map[string][]string{
 		"bearer token": {"authorization", "Bearer " + tok.Token},
 		"basic":        basicAuth(ada.ID, "correct horse"),
+		"hmac":         hmacAuth(t, k, http.MethodPost, getUser, "", time.Now()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := get(header...)
