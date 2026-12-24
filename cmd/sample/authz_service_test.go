@@ -60,7 +60,7 @@ func TestServiceKeepsTheRulesInForceWhenAChangeFailsToCommit(t *testing.T) {
 	_, _ = store.Create(ctx, AuthzRule{Type: "g", Values: []string{"1", "admin"}})
 	authorizer, err := auth.NewCasbin(ctx, auth.NewAuthzOptions())
 	require.NoError(t, err)
-	svc := newAuthzService(failedCommit{store}, store, authorizer)
+	svc := newAuthzService(failedCommit{store}, store, authorizer, nil)
 	require.NoError(t, svc.Load(ctx))
 
 	_, err = svc.Add(ctx, AuthzRule{Type: "g", Values: []string{"2", "admin"}})
@@ -99,7 +99,7 @@ func TestServicePublishesAChangeOnlyOnceItCommits(t *testing.T) {
 		return ok
 	}
 	var beforeCommit bool
-	svc := newAuthzService(probedCommit{probe: func() { beforeCommit = isAdmin() }}, store, authorizer)
+	svc := newAuthzService(probedCommit{probe: func() { beforeCommit = isAdmin() }}, store, authorizer, nil)
 	require.NoError(t, svc.Load(ctx))
 
 	_, err = svc.Add(ctx, AuthzRule{Type: "g", Values: []string{"2", "admin"}})

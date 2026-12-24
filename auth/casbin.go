@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/casbin/casbin/v3"
 	"github.com/casbin/casbin/v3/model"
@@ -20,26 +21,39 @@ import (
 var rbacModel string
 
 // AuthzOptions is the authorization options block. Embed it in an options
-// object under the key "authz"; its flag is --authz.model.
+// object under the key "authz"; its flags are --authz.model and
+// --authz.reload_interval.
 type AuthzOptions struct {
 	// Model is the path of the casbin model file; empty for the built-in
 	// role-based model (rbac_model.conf).
 	Model string `mapstructure:"model"`
+	// ReloadInterval is how often a Syncer reloads every rule, whether or
+	// not it was told of a change: the longest a replica that missed a
+	// notice keeps deciding by old rules while the store answers.
+	ReloadInterval time.Duration `mapstructure:"reload_interval"`
 }
 
-// NewAuthzOptions returns the default options: the built-in RBAC model.
-func NewAuthzOptions() *AuthzOptions { return &AuthzOptions{} }
+// NewAuthzOptions returns the default options: the built-in RBAC model,
+// reloaded every minute.
+func NewAuthzOptions() *AuthzOptions { return &AuthzOptions{ReloadInterval: time.Minute} }
 
 // AddFlags declares the block's flags on fs.
 func (o *AuthzOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.Model, "authz.model", o.Model, "path of the casbin model file authorization evaluates; empty for the built-in role-based (RBAC) model")
+	fs.DurationVar(&o.ReloadInterval, "authz.reload_interval", o.ReloadInterval, "how often every authorization rule is reloaded even without notice of a change, such as 1m")
 }
 
 // Complete does nothing; the block has no derived fields.
 func (o *AuthzOptions) Complete() error { return nil }
 
-// Validate does nothing: NewCasbin reads and checks the model file.
-func (o *AuthzOptions) Validate() error { return nil }
+// Validate reports a reload interval that is not positive. NewCasbin reads
+// and checks the model file.
+func (o *AuthzOptions) Validate() error {
+	if o.ReloadInterval <= 0 {
+		return fmt.Errorf("authz.reload_interval: invalid value %s, want a positive duration", o.ReloadInterval)
+	}
+	return nil
+}
 
 // Rule is one line of a casbin policy: its type, as the model names it
 // ("p" for a permission, "g" for a role grant in the built-in model), and

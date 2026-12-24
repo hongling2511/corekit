@@ -180,6 +180,7 @@ func TestConfigPrintShowsEffectiveConfig(t *testing.T) {
 		"auth.jwt.refresh_window": float64(24 * time.Hour),
 		"auth.hmac.max_skew":      float64(5 * time.Minute),
 		"authz.model":             "", // the built-in role-based model
+		"authz.reload_interval":   float64(time.Minute),
 	}, got)
 }
 
