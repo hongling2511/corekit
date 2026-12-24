@@ -18,7 +18,7 @@ type AuthzRule struct {
 	ID     string   `json:"id"`
 	Type   string   `json:"type"`
 	Values []string `json:"values"`
-}
+} //	@name	AuthzRule
 
 // ruleLoader replaces the rules authorization evaluates: at once (Load),
 // or prepared first and put in force later by publish, which cannot fail

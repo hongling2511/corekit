@@ -27,7 +27,7 @@ Heavy dependencies such as gin, gorm, go-redis, casbin and asynq belong to the c
 | `make build` | `go build ./...` |
 | `make test` | `go test -race -timeout 10m ./...`; the integration tests start MySQL, PostgreSQL and Redis in containers, so it needs a Docker daemon |
 | `make lint` | golangci-lint (linters, `depguard` layering, `gofumpt` formatting), `govulncheck`, and buf: `buf lint` of the proto files and `buf breaking` against `origin/main` (`BUF_BREAKING_AGAINST` names another git ref; it must exist, and a ref without proto files yet passes with a note) |
-| `make gen` | `buf generate` (the sample's gRPC code under `cmd/sample/gen`, from `cmd/sample/proto`), then `go generate ./...`; regenerates `docs/errcodes.md` from the sample's error code registry and the sample's store mock (`go tool mockgen`, pinned in `go.mod`). buf and its `protoc-gen-go` and `protoc-gen-go-grpc` plugins are pinned in the Makefile and installed into `./bin`, like the linters. Generated code is committed; CI runs `make gen` and fails when it changes anything |
+| `make gen` | `buf generate` (the sample's gRPC code under `cmd/sample/gen`, from `cmd/sample/proto`), the OpenAPI document and the Go SDK (see [OpenAPI, SDK and client CLI](#openapi-sdk-and-client-cli)), then `go generate ./...`; regenerates `docs/errcodes.md` from the sample's error code registry and the sample's store mock (`go tool mockgen`, pinned in `go.mod`). buf, its `protoc-gen-go` and `protoc-gen-go-grpc` plugins, swag and oapi-codegen are pinned in the Makefile and installed into `./bin`, like the linters. Generated code is committed; CI runs `make gen` and fails when it changes anything |
 | `make run` | `go run ./cmd/sample serve`: the sample service (HTTP API on `http.addr`, default `:8080`, management port on `admin.addr`, default `:8081`, plus a placeholder component), until SIGINT or SIGTERM (`sample cron` runs the scheduled jobs instead, see [Cron](#cron)); set `SAMPLE_DB_DSN` to a MySQL database (or also `SAMPLE_DB_DRIVER=postgres` and a PostgreSQL one) first brought up to date with `go run ./cmd/sample migrate`; with the `auth` middleware enabled, also set `SAMPLE_AUTH_JWT_KEY` to a signing key of at least 32 bytes (see [Authentication](#authentication)) |
 | `make docker` | no-op until there is an image to build |
 
@@ -110,6 +110,30 @@ A handler returns plain errors, as the service layer does. A failed call answers
 `grpcx`'s API has one gRPC type: `Server.RegisterService(*grpc.ServiceDesc, any)`, which makes the server a `grpc.ServiceRegistrar` for the generated `Register…Server` functions. The sample's `sample.v1.UserService.GetUser` (`cmd/sample/proto/sample/v1/users.proto`) serves the same user service as `GET /users/{id}`: an unknown ID fails with `NotFound` and business code `110001`, as the HTTP route answers 404 and `110001`.
 
 The proto files are managed with buf (`buf.yaml`, `buf.gen.yaml`): `make lint` lints them and checks them for breaking changes against `origin/main`, and `make gen` generates their Go code into `cmd/sample/gen`, which is committed.
+
+## OpenAPI, SDK and client CLI
+
+`cmd/sample/openapi.json` describes the sample's HTTP API in OpenAPI 3: the envelope, the list shape and the error codes of each operation. `make gen` generates it from the annotations on the handlers and in `cmd/sample/openapi.go` (swag writes Swagger 2.0, which `tools/openapi3`, a module of its own, converts); a new route needs its annotation, or a test fails. The demo routes are left out.
+
+`cmd/sample/sdk` is the Go client, generated from that document by oapi-codegen; only `sdk.go` is written by hand. A response with a code other than 0 is an `*sdk.Error` holding the business error code, the HTTP status and the trace ID; an answer that is not the envelope, such as a proxy's page, is another error.
+
+```go
+c, err := sdk.New("https://api.example.com", sdk.WithToken(token))
+r, err := c.GetUserWithResponse(ctx, "42")
+var e *sdk.Error
+if errors.As(err, &e) && e.Code == 110001 { /* no such user */ }
+fmt.Println(r.JSON200.Data.Name)
+```
+
+`cmd/samplectl` is the client CLI, built on the SDK:
+
+```sh
+SAMPLECTL_PASSWORD=... samplectl login 1 --server https://api.example.com
+samplectl users list
+samplectl secrets create 1 ci -o json
+```
+
+`login` (which needs the service's `auth` middleware) keeps the server and the token in the configuration file, `samplectl/config.json` in the user's configuration directory unless `--config` or `SAMPLECTL_CONFIG` names another, readable by its owner only. `--server` and `--token` win over `SAMPLECTL_SERVER` and `SAMPLECTL_TOKEN`, and those over the file, whose token is never sent to a server other than the file's. The token expires after `auth.jwt.ttl`; then log in again.
 
 ## Management port
 

@@ -1,0 +1,4 @@
+package: sdk
+generate:
+  models: true
+  client: true

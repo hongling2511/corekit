@@ -20,6 +20,18 @@ func (h *userHandler) routes(r gin.IRouter) {
 	r.GET("/me", h.me)
 }
 
+// list answers every user.
+//
+//	@Summary	List the users
+//	@ID			listUsers
+//	@Tags		users
+//	@Produce	json
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=object{items=[]User,total=int}}
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/users [get]
 func (h *userHandler) list(c *gin.Context) {
 	users, err := h.svc.List(c.Request.Context())
 	if err != nil {
@@ -29,6 +41,20 @@ func (h *userHandler) list(c *gin.Context) {
 	httpx.List(c, users, len(users))
 }
 
+// get answers one user.
+//
+//	@Summary	Get a user
+//	@ID			getUser
+//	@Tags		users
+//	@Produce	json
+//	@Param		id	path	string	true	"user ID"
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=User}
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	404		{object}	Failure	"110001 user not found"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/users/{id} [get]
 func (h *userHandler) get(c *gin.Context) {
 	user, err := h.svc.Get(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -38,15 +64,34 @@ func (h *userHandler) get(c *gin.Context) {
 	httpx.OK(c, user)
 }
 
+// userRequest: the users.name column holds 255 characters.
 type userRequest struct {
-	Name string `json:"name" binding:"required,max=255"` // the users.name column holds 255 characters
-}
+	Name string `json:"name" binding:"required,max=255"`
+} //	@name	UpdateUserRequest
 
+// createUserRequest has no binding rules: the service checks both fields,
+// for every caller. The other tags only document its rules.
 type createUserRequest struct {
-	Name     string `json:"name"` // the service checks both, for every caller
-	Password string `json:"password"`
-}
+	Name     string `json:"name" maxLength:"255"`
+	Password string `json:"password" validate:"optional"` // at most 72 bytes; a user without one cannot log in
+} //	@name	CreateUserRequest
 
+// create makes a user, with their first secret.
+//
+//	@Summary		Create a user
+//	@Description	The user gets a first secret, named default. Without a password they cannot log in.
+//	@ID				createUser
+//	@Tags			users
+//	@Accept			json
+//	@Produce		json
+//	@Param			body	body	createUserRequest	true	"Create a user"
+//	@Security		Bearer
+//	@Success		200		{object}	Envelope{data=User}
+//	@Failure		400		{object}	Failure	"100002 invalid request parameters"
+//	@Failure		401		{object}	Failure	"100003 unauthenticated"
+//	@Failure		403		{object}	Failure	"100004 permission denied"
+//	@Failure		default	{object}	Failure	"any other failure"
+//	@Router			/users [post]
 func (h *userHandler) create(c *gin.Context) {
 	var req createUserRequest
 	if err := httpx.BindJSON(c, &req); err != nil {
@@ -61,6 +106,23 @@ func (h *userHandler) create(c *gin.Context) {
 	httpx.OK(c, user)
 }
 
+// update renames a user.
+//
+//	@Summary	Rename a user
+//	@ID			updateUser
+//	@Tags		users
+//	@Accept		json
+//	@Produce	json
+//	@Param		id		path	string		true	"user ID"
+//	@Param		body	body	userRequest	true	"Rename a user"
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=User}
+//	@Failure	400		{object}	Failure	"100002 invalid request parameters"
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	404		{object}	Failure	"110001 user not found"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/users/{id} [put]
 func (h *userHandler) update(c *gin.Context) {
 	var req userRequest
 	if err := httpx.BindJSON(c, &req); err != nil {
@@ -75,6 +137,20 @@ func (h *userHandler) update(c *gin.Context) {
 	httpx.OK(c, user)
 }
 
+// delete removes a user and their secrets.
+//
+//	@Summary	Delete a user and their secrets
+//	@ID			deleteUser
+//	@Tags		users
+//	@Produce	json
+//	@Param		id	path	string	true	"user ID"
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=object}	"data is null"
+//	@Failure	401		{object}	Failure					"100003 unauthenticated"
+//	@Failure	403		{object}	Failure					"100004 permission denied"
+//	@Failure	404		{object}	Failure					"110001 user not found"
+//	@Failure	default	{object}	Failure					"any other failure"
+//	@Router		/users/{id} [delete]
 func (h *userHandler) delete(c *gin.Context) {
 	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
 		httpx.Fail(c, err)
@@ -83,6 +159,18 @@ func (h *userHandler) delete(c *gin.Context) {
 	httpx.OK(c, nil)
 }
 
+// me answers the user who sent the request.
+//
+//	@Summary	Get the current user
+//	@ID			getMe
+//	@Tags		users
+//	@Produce	json
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=User}
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/me [get]
 func (h *userHandler) me(c *gin.Context) {
 	user, err := h.svc.Me(c.Request.Context())
 	if err != nil {

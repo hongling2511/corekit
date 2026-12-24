@@ -44,7 +44,7 @@ const initialSecretName = "default"
 type User struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-}
+} //	@name	User
 
 // CreateUser is the input to userService.Create.
 type CreateUser struct {

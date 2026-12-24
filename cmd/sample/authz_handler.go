@@ -62,6 +62,18 @@ func (h *authzHandler) requireManage(c *gin.Context) {
 	c.Next()
 }
 
+// list answers every rule.
+//
+//	@Summary	List the authorization rules
+//	@ID			listAuthzRules
+//	@Tags		authorization
+//	@Produce	json
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=object{items=[]AuthzRule,total=int}}
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/authz/rules [get]
 func (h *authzHandler) list(c *gin.Context) {
 	rules, err := h.svc.List(c.Request.Context())
 	if err != nil {
@@ -71,11 +83,27 @@ func (h *authzHandler) list(c *gin.Context) {
 	httpx.List(c, rules, len(rules))
 }
 
+// authzRuleRequest has the limits of the columns of authz_rules.
 type authzRuleRequest struct {
 	Type   string   `json:"type" binding:"required,max=16"`
-	Values []string `json:"values" binding:"required,min=1,max=3,dive,required,max=255"` // the columns of authz_rules
-}
+	Values []string `json:"values" binding:"required,min=1,max=3,dive,required,max=255"`
+} //	@name	CreateAuthzRuleRequest
 
+// create adds a rule.
+//
+//	@Summary	Add an authorization rule
+//	@ID			createAuthzRule
+//	@Tags		authorization
+//	@Accept		json
+//	@Produce	json
+//	@Param		body	body	authzRuleRequest	true	"Add an authorization rule"
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=AuthzRule}
+//	@Failure	400		{object}	Failure	"100002 invalid request parameters"
+//	@Failure	401		{object}	Failure	"100003 unauthenticated"
+//	@Failure	403		{object}	Failure	"100004 permission denied"
+//	@Failure	default	{object}	Failure	"any other failure"
+//	@Router		/authz/rules [post]
 func (h *authzHandler) create(c *gin.Context) {
 	var req authzRuleRequest
 	if err := httpx.BindJSON(c, &req); err != nil {
@@ -90,6 +118,20 @@ func (h *authzHandler) create(c *gin.Context) {
 	httpx.OK(c, rule)
 }
 
+// delete removes a rule.
+//
+//	@Summary	Delete an authorization rule
+//	@ID			deleteAuthzRule
+//	@Tags		authorization
+//	@Produce	json
+//	@Param		id	path	string	true	"rule ID"
+//	@Security	Bearer
+//	@Success	200		{object}	Envelope{data=object}	"data is null"
+//	@Failure	401		{object}	Failure					"100003 unauthenticated"
+//	@Failure	403		{object}	Failure					"100004 permission denied"
+//	@Failure	404		{object}	Failure					"110003 authorization rule not found"
+//	@Failure	default	{object}	Failure					"any other failure"
+//	@Router		/authz/rules/{id} [delete]
 func (h *authzHandler) delete(c *gin.Context) {
 	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
 		httpx.Fail(c, err)
