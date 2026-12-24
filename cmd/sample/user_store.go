@@ -30,6 +30,9 @@ type userStore interface {
 	List(ctx context.Context) ([]User, error)
 	// Get returns the user with id, or ErrUserNotFound.
 	Get(ctx context.Context, id string) (User, error)
+	// NameTaken reports whether a user is named name, as the database
+	// compares names: MySQL by default ignores case.
+	NameTaken(ctx context.Context, name string) (bool, error)
 	// Create adds a user named name and returns it with its new ID.
 	Create(ctx context.Context, name string) (User, error)
 	// Update renames the user with u.ID, or returns ErrUserNotFound.

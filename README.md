@@ -57,6 +57,15 @@ The optional middleware `auth` (enable it in `middleware.enabled`) runs the stra
 
 The sample stores each user's password, optional on `POST /users` (`{"name", "password"}`), only as a bcrypt hash (`users.password_hash`, migration `00004` for MySQL and PostgreSQL); reads of a user never carry it. `POST /login` with `{"user_id", "password"}` answers `{"token", "expires_at"}` (a user ID stands for the username: names are not unique), `POST /refresh` with `{"token"}` answers a new one while the user still exists and their password is unchanged since the login; both are served only with the `auth` middleware on, which lets them through unauthenticated; a wrong password, an unknown user and a user without a password all answer `100003`. `GET /me` answers the current user, which the service layer reads from the context.
 
+With `auth` on, creating a user needs a login, so `sample create-user` makes the first one, and any later one, straight on the database `db.*` names (migrated first). It runs the same start-up pipeline as the other subcommands and the same service as `POST /users`, with the same checks (a name of 1 to 255 characters, a password of at most 72 bytes) and hashing, then exits:
+
+```sh
+printf %s "$PASSWORD" | sample create-user --name ada            # on standard input
+SAMPLE_USER_PASSWORD="$PASSWORD" sample create-user --name ada   # or in the environment
+```
+
+It logs `user created` with the `id` the user logs in with. The password is required, never an argument, and is not logged; on a terminal, without the variable, the command stops instead of prompting. An invalid name or password, or a name another user already has, exits non-zero with the reason and creates nothing. `POST /users` does allow a name twice, and the database does not forbid it, so two `create-user` runs at the same moment can too. To make the new user the first admin, see [Authorization](#authorization).
+
 ### Signing requests with an API key
 
 A program-to-program caller authenticates with an API key instead of a password: in the sample, a secret. `POST /secrets` with `{"user_id", "name"}` answers the new secret with its `key` (with the `auth` middleware on, only for the caller's own user ID: another's answers `100004 permission denied` (403) and stores nothing), 64 hex characters, shown only in that answer (reads and lists of secrets never carry it; `POST /users` makes the user's initial `default` secret with a key too, which it does not show). The secret's `id` is the key ID. A request signed with it is the secret's user: the service layer reads that user from the context and every log line carries it as `user_id`. Deleting the secret, or its user, or the secret passing its `expires_at`, stops it signing; a secret made before migration `00005` (which added `secrets.signing_key`, MySQL and PostgreSQL) has no key and cannot sign. The key is stored as is, since the server computes signatures with it.

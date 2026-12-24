@@ -41,6 +41,15 @@ func (s *fakeUserStore) Get(ctx context.Context, id string) (User, error) {
 	return s.users[i], nil
 }
 
+func (s *fakeUserStore) NameTaken(ctx context.Context, name string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.users, func(u User) bool { return u.Name == name }), nil
+}
+
 func (s *fakeUserStore) Create(ctx context.Context, name string) (User, error) {
 	if err := ctx.Err(); err != nil {
 		return User{}, err

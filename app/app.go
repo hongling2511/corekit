@@ -41,6 +41,11 @@ type Command struct {
 	Name  string
 	Short string
 	Run   func(ctx context.Context) error
+	// AddFlags, if set, declares flags of this subcommand alone. They are
+	// arguments of one run, not configuration: no file or environment
+	// variable sets them and `config print` does not show them. It must
+	// not declare a flag the options object has.
+	AddFlags func(fs *pflag.FlagSet)
 }
 
 // App is a command-line program assembled from a name, an options object and
@@ -183,12 +188,16 @@ func printJSON(ctx context.Context, w io.Writer, v any) error {
 }
 
 func cobraCommand(c Command) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   c.Name,
 		Short: c.Short,
 		Args:  cobra.NoArgs,
 		RunE:  func(cmd *cobra.Command, _ []string) error { return c.Run(cmd.Context()) },
 	}
+	if c.AddFlags != nil {
+		c.AddFlags(cmd.Flags())
+	}
+	return cmd
 }
 
 func envPrefix(name string) string {

@@ -43,8 +43,8 @@ type userRequest struct {
 }
 
 type createUserRequest struct {
-	Name     string `json:"name" binding:"required,max=255"`
-	Password string `json:"password" binding:"max=72"` // characters here; the service also checks bcrypt's 72 bytes
+	Name     string `json:"name"` // the service checks both, for every caller
+	Password string `json:"password"`
 }
 
 func (h *userHandler) create(c *gin.Context) {

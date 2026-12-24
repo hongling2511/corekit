@@ -98,6 +98,37 @@ func (o *plainOptions) Complete() error         { return nil }
 func (o *plainOptions) Validate() error         { return nil }
 func (o *plainOptions) Logging() *log.Options   { return &o.Log }
 
+func TestASubcommandHasFlagsOfItsOwn(t *testing.T) {
+	var name string
+	greet := app.Command{
+		Name:     "greet",
+		AddFlags: func(fs *pflag.FlagSet) { fs.StringVar(&name, "name", "nobody", "who to greet") },
+		Run:      func(context.Context) error { return nil },
+	}
+	other := app.Command{Name: "other", Run: func(context.Context) error { return nil }}
+	for _, tt := range []struct {
+		args []string
+		code int
+		name string
+	}{
+		{[]string{"greet"}, 0, "nobody"},
+		{[]string{"greet", "--name=ada", "--log.level=debug"}, 0, "ada"},
+		{[]string{"other", "--name=ada"}, 1, "nobody"}, // greet's alone
+	} {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			opts := &plainOptions{Log: *log.NewOptions()}
+			var code int
+
+			_, stderr := capture(t, func() {
+				code = app.New("test", opts, greet, other).Run(context.Background(), tt.args)
+			})
+
+			assert.Equal(t, tt.code, code, stderr)
+			assert.Equal(t, tt.name, name)
+		})
+	}
+}
+
 func TestDeclaredSubcommandLogsToConfiguredOutput(t *testing.T) {
 	ran := false
 	greet := app.Command{Name: "greet", Short: "Log a greeting", Run: func(ctx context.Context) error {
