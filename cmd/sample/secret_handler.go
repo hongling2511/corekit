@@ -19,26 +19,34 @@ func (h *secretHandler) routes(r gin.IRouter) {
 	r.DELETE("/secrets/:id", h.delete)
 }
 
-// list answers every secret, without the keys.
+// list answers a page of the secrets, without the keys.
 //
 //	@Summary		List the secrets
-//	@Description	Without their keys.
+//	@Description	A page of them, in creation order, without their keys.
 //	@ID				listSecrets
 //	@Tags			secrets
 //	@Produce		json
+//	@Param			page		query	int	false	"counts from 1"				minimum(1)	default(1)
+//	@Param			page_size	query	int	false	"the most items in a page"	minimum(1)	maximum(100)	default(20)
 //	@Security		Bearer
 //	@Success		200		{object}	Envelope{data=object{items=[]Secret,total=int}}
+//	@Failure		400		{object}	Failure	"100002 invalid request parameters"
 //	@Failure		401		{object}	Failure	"100003 unauthenticated"
 //	@Failure		403		{object}	Failure	"100004 permission denied"
 //	@Failure		default	{object}	Failure	"any other failure"
 //	@Router			/secrets [get]
 func (h *secretHandler) list(c *gin.Context) {
-	secrets, err := h.svc.List(c.Request.Context())
+	page, err := httpx.BindPage(c)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	httpx.List(c, secrets, len(secrets))
+	secrets, total, err := h.svc.List(c.Request.Context(), page.Limit(), page.Offset())
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.List(c, secrets, total)
 }
 
 // get answers one secret, without its key.

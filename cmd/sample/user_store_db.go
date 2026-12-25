@@ -34,16 +34,16 @@ type userDBStore struct {
 
 func newUserDBStore(tx *db.TxManager) *userDBStore { return &userDBStore{tx: tx} }
 
-func (s *userDBStore) List(ctx context.Context) ([]User, error) {
-	var rows []userRow
-	if err := s.tx.Conn(ctx).Order("id").Find(&rows).Error; err != nil {
-		return nil, dbError(ctx, err, "list users")
+func (s *userDBStore) List(ctx context.Context, limit, offset int) ([]User, int, error) {
+	rows, total, err := listPage[userRow](s.tx.Conn(ctx), limit, offset)
+	if err != nil {
+		return nil, 0, dbError(ctx, err, "list users")
 	}
 	users := make([]User, len(rows))
 	for i, r := range rows {
 		users[i] = r.user()
 	}
-	return users, nil
+	return users, total, nil
 }
 
 func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
@@ -156,6 +156,18 @@ func (s *userDBStore) PasswordHash(ctx context.Context, userID string) (string, 
 		return "", dbError(ctx, err, "get password of user "+userID)
 	}
 	return r.PasswordHash, nil
+}
+
+// listPage returns up to limit rows of R's table in the order of their IDs,
+// after the first offset, and how many rows the table has. The two are read
+// one after the other: rows added or deleted in between can show in one only.
+func listPage[R any](conn *gorm.DB, limit, offset int) (rows []R, total int, err error) {
+	var count int64
+	if err := conn.Model(new(R)).Count(&count).Error; err != nil {
+		return nil, 0, err
+	}
+	err = conn.Order("id").Limit(limit).Offset(offset).Find(&rows).Error
+	return rows, int(count), err
 }
 
 // parseID turns a user or secret ID into its key. An ID that is not one, or not in

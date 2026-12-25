@@ -18,9 +18,6 @@ type taskHandler struct {
 	queue *worker.Client
 }
 
-// deadTasksLimit bounds the dead tasks GET /tasks/dead lists.
-const deadTasksLimit = 100
-
 func (h *taskHandler) routes(r gin.IRouter) {
 	r.POST("/users/:id/welcome", h.welcome)
 	r.GET("/tasks/dead", h.dead)
@@ -75,21 +72,29 @@ type deadTask struct {
 	FailedAt time.Time `json:"failed_at" format:"date-time"`
 } //	@name	DeadTask
 
-// dead lists the dead tasks, the most recent failure first.
+// dead lists a page of the dead tasks, the most recent failure first.
 //
 //	@Summary		List the dead tasks
-//	@Description	The most recent failure first, at most 100.
+//	@Description	A page of them, the most recent failure first.
 //	@ID				listDeadTasks
 //	@Tags			tasks
 //	@Produce		json
+//	@Param			page		query	int	false	"counts from 1"				minimum(1)	default(1)
+//	@Param			page_size	query	int	false	"the most items in a page"	minimum(1)	maximum(100)	default(20)
 //	@Security		Bearer
 //	@Success		200		{object}	Envelope{data=object{items=[]deadTask,total=int}}
+//	@Failure		400		{object}	Failure	"100002 invalid request parameters"
 //	@Failure		401		{object}	Failure	"100003 unauthenticated"
 //	@Failure		403		{object}	Failure	"100004 permission denied"
 //	@Failure		default	{object}	Failure	"any other failure"
 //	@Router			/tasks/dead [get]
 func (h *taskHandler) dead(c *gin.Context) {
-	tasks, err := h.queue.DeadTasks(c.Request.Context(), deadTasksLimit)
+	page, err := httpx.BindPage(c)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	tasks, total, err := h.queue.DeadTaskPage(c.Request.Context(), page.Number, page.Size)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
@@ -98,7 +103,7 @@ func (h *taskHandler) dead(c *gin.Context) {
 	for _, t := range tasks {
 		items = append(items, deadTask{ID: t.ID, Type: t.Type, Retried: t.Retried, FailedAt: t.FailedAt})
 	}
-	httpx.List(c, items, len(items))
+	httpx.List(c, items, total)
 }
 
 // demoTaskRequest queues a demo task: its payload, and how it is queued.

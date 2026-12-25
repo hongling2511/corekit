@@ -68,8 +68,11 @@ func newUserService(tx transactor, store userStore, credentials credentialStore,
 	return &userService{tx: tx, store: store, credentials: credentials, secrets: secrets}
 }
 
-// List returns every user in creation order.
-func (s *userService) List(ctx context.Context) ([]User, error) { return s.store.List(ctx) }
+// List returns up to limit users in creation order, after the first offset,
+// and how many there are in all.
+func (s *userService) List(ctx context.Context, limit, offset int) ([]User, int, error) {
+	return s.store.List(ctx, limit, offset)
+}
 
 // Get returns the user with id, or ErrUserNotFound.
 func (s *userService) Get(ctx context.Context, id string) (User, error) { return s.store.Get(ctx, id) }

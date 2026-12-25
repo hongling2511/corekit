@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -85,15 +86,47 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		got, err := s.Get(ctx, ada.ID)
 		require.NoError(t, err)
 		assert.Equal(t, User{ID: ada.ID, Name: "ada"}, got)
-		users, err := s.List(ctx)
+		users, total, err := s.List(ctx, 20, 0)
 		require.NoError(t, err)
 		assert.Equal(t, []User{ada, bob}, users, "creation order")
+		assert.Equal(t, 2, total)
+	})
+	t.Run("lists a page as the fake does", func(t *testing.T) {
+		s, fake := newStore(t), newFakeUserStore()
+		for _, name := range []string{"ada", "bob", "cyd", "dee", "eve"} {
+			for _, store := range []userStore{s, fake} {
+				_, err := store.Create(ctx, name)
+				require.NoError(t, err)
+			}
+		}
+		for _, p := range []struct {
+			limit, offset int
+			want          []string
+		}{
+			{2, 0, []string{"ada", "bob"}},
+			{2, 2, []string{"cyd", "dee"}},
+			{2, 4, []string{"eve"}},
+			{2, 6, nil},
+			{100, math.MaxInt, nil},
+		} {
+			for _, store := range []userStore{s, fake} {
+				users, total, err := store.List(ctx, p.limit, p.offset)
+				require.NoError(t, err)
+				var names []string
+				for _, u := range users {
+					names = append(names, u.Name)
+				}
+				assert.Equal(t, p.want, names, "%T: limit %d, offset %d", store, p.limit, p.offset)
+				assert.Equal(t, 5, total)
+			}
+		}
 	})
 	t.Run("lists none as empty", func(t *testing.T) {
-		users, err := newStore(t).List(ctx)
+		users, total, err := newStore(t).List(ctx, 20, 0)
 
 		require.NoError(t, err)
 		assert.Empty(t, users)
+		assert.Zero(t, total)
 	})
 	t.Run("updates a user, unchanged or not", func(t *testing.T) {
 		s := newStore(t)
@@ -124,9 +157,10 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		key, _ := strconv.ParseUint(big, 10, 64)
 		require.NoError(t, s.tx.Conn(ctx).Exec("INSERT INTO users (id, name) VALUES (?, ?)", key, "existing").Error)
 
-		users, err := s.List(ctx)
+		users, total, err := s.List(ctx, 20, 0)
 		require.NoError(t, err)
 		assert.Equal(t, []User{{ID: big, Name: "existing"}}, users)
+		assert.Equal(t, 1, total)
 		got, err := s.Get(ctx, big)
 		require.NoError(t, err)
 		assert.Equal(t, User{ID: big, Name: "existing"}, got)
@@ -153,7 +187,7 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 	t.Run("reports a database failure as the database error code", func(t *testing.T) {
 		s := newUserDBStore(db.NewTxManager(open(t))) // never migrated: there is no users table
 
-		_, listErr := s.List(ctx)
+		_, _, listErr := s.List(ctx, 20, 0)
 		_, getErr := s.Get(ctx, "1")
 		_, createErr := s.Create(ctx, "ada")
 		updateErr := s.Update(ctx, User{ID: "1", Name: "x"})

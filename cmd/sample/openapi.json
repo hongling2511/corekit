@@ -285,7 +285,7 @@
   },
   "info": {
     "contact": {},
-    "description": "Users, their secrets, tokens, authorization rules and tasks.\n\nEvery response, success or failure, is one JSON envelope: `code`, `message`, `data` and `trace_id`. `code` is 0 on success; otherwise it is a business error code, `data` is null and the HTTP status is the one registered for the code. docs/errcodes.md lists the codes. The `data` of a list is always `{\"items\": [...], \"total\": n}`; an empty list is `[]`, never null.\n\nBesides the failures listed with an operation, any operation can answer 100001 (500), 100005 (500), 100008 (504), 100009 (429) and, given a body that is not declared as JSON, 100011 (415).\n\nWhich operations exist, and whether they ask for credentials, depends on the service's configuration: /login, /refresh and authentication need the auth middleware; the authorization rules, and permission checks, the authz middleware; the task operations a Redis address. An operation that is not enabled answers 100006 (404).",
+    "description": "Users, their secrets, tokens, authorization rules and tasks.\n\nEvery response, success or failure, is one JSON envelope: `code`, `message`, `data` and `trace_id`. `code` is 0 on success; otherwise it is a business error code, `data` is null and the HTTP status is the one registered for the code. docs/errcodes.md lists the codes. The `data` of a list is always `{\"items\": [...], \"total\": n}`; `total` counts the whole list and `items` holds the page that `page` and `page_size` ask for; an empty page is `[]`, never null.\n\nBesides the failures listed with an operation, any operation can answer 100001 (500), 100005 (500), 100008 (504), 100009 (429) and, given a body that is not declared as JSON, 100011 (415).\n\nWhich operations exist, and whether they ask for credentials, depends on the service's configuration: /login, /refresh and authentication need the auth middleware; the authorization rules, and permission checks, the authz middleware; the task operations a Redis address. An operation that is not enabled answers 100006 (404).",
     "title": "corekit sample API",
     "version": "1.0"
   },
@@ -293,7 +293,31 @@
   "paths": {
     "/authz/rules": {
       "get": {
+        "description": "A page of them, in creation order.",
         "operationId": "listAuthzRules",
+        "parameters": [
+          {
+            "description": "counts from 1",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the most items in a page",
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -334,6 +358,16 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "100002 invalid request parameters"
           },
           "401": {
             "content": {
@@ -791,8 +825,31 @@
     },
     "/secrets": {
       "get": {
-        "description": "Without their keys.",
+        "description": "A page of them, in creation order, without their keys.",
         "operationId": "listSecrets",
+        "parameters": [
+          {
+            "description": "counts from 1",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the most items in a page",
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -833,6 +890,16 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "100002 invalid request parameters"
           },
           "401": {
             "content": {
@@ -1276,8 +1343,31 @@
     },
     "/tasks/dead": {
       "get": {
-        "description": "The most recent failure first, at most 100.",
+        "description": "A page of them, the most recent failure first.",
         "operationId": "listDeadTasks",
+        "parameters": [
+          {
+            "description": "counts from 1",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the most items in a page",
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1318,6 +1408,16 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "100002 invalid request parameters"
           },
           "401": {
             "content": {
@@ -1363,7 +1463,31 @@
     },
     "/users": {
       "get": {
+        "description": "A page of them, in creation order.",
         "operationId": "listUsers",
+        "parameters": [
+          {
+            "description": "counts from 1",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the most items in a page",
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1404,6 +1528,16 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "100002 invalid request parameters"
           },
           "401": {
             "content": {

@@ -26,8 +26,9 @@ func migrations(driver string) (fs.FS, error) {
 //
 //go:generate go tool mockgen -source=user_store.go -destination=user_store_mock_test.go -package=main
 type userStore interface {
-	// List returns every user in creation order.
-	List(ctx context.Context) ([]User, error)
+	// List returns up to limit users in creation order, after the first
+	// offset, and how many there are in all.
+	List(ctx context.Context, limit, offset int) (users []User, total int, err error)
 	// Get returns the user with id, or ErrUserNotFound.
 	Get(ctx context.Context, id string) (User, error)
 	// NameTaken reports whether a user is named name, as the database

@@ -62,25 +62,34 @@ func (h *authzHandler) requireManage(c *gin.Context) {
 	c.Next()
 }
 
-// list answers every rule.
+// list answers a page of the rules.
 //
-//	@Summary	List the authorization rules
-//	@ID			listAuthzRules
-//	@Tags		authorization
-//	@Produce	json
-//	@Security	Bearer
-//	@Success	200		{object}	Envelope{data=object{items=[]AuthzRule,total=int}}
-//	@Failure	401		{object}	Failure	"100003 unauthenticated"
-//	@Failure	403		{object}	Failure	"100004 permission denied"
-//	@Failure	default	{object}	Failure	"any other failure"
-//	@Router		/authz/rules [get]
+//	@Summary		List the authorization rules
+//	@Description	A page of them, in creation order.
+//	@ID				listAuthzRules
+//	@Tags			authorization
+//	@Produce		json
+//	@Param			page		query	int	false	"counts from 1"				minimum(1)	default(1)
+//	@Param			page_size	query	int	false	"the most items in a page"	minimum(1)	maximum(100)	default(20)
+//	@Security		Bearer
+//	@Success		200		{object}	Envelope{data=object{items=[]AuthzRule,total=int}}
+//	@Failure		400		{object}	Failure	"100002 invalid request parameters"
+//	@Failure		401		{object}	Failure	"100003 unauthenticated"
+//	@Failure		403		{object}	Failure	"100004 permission denied"
+//	@Failure		default	{object}	Failure	"any other failure"
+//	@Router			/authz/rules [get]
 func (h *authzHandler) list(c *gin.Context) {
-	rules, err := h.svc.List(c.Request.Context())
+	page, err := httpx.BindPage(c)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	httpx.List(c, rules, len(rules))
+	rules, total, err := h.svc.List(c.Request.Context(), page.Limit(), page.Offset())
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.List(c, rules, total)
 }
 
 // authzRuleRequest has the limits of the columns of authz_rules.

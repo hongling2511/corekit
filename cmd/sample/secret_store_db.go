@@ -58,16 +58,16 @@ type secretDBStore struct {
 
 func newSecretDBStore(tx *db.TxManager) *secretDBStore { return &secretDBStore{tx: tx} }
 
-func (s *secretDBStore) List(ctx context.Context) ([]Secret, error) {
-	var rows []secretRow
-	if err := s.tx.Conn(ctx).Order("id").Find(&rows).Error; err != nil {
-		return nil, dbError(ctx, err, "list secrets")
+func (s *secretDBStore) List(ctx context.Context, limit, offset int) ([]Secret, int, error) {
+	rows, total, err := listPage[secretRow](s.tx.Conn(ctx), limit, offset)
+	if err != nil {
+		return nil, 0, dbError(ctx, err, "list secrets")
 	}
 	secrets := make([]Secret, len(rows))
 	for i, r := range rows {
 		secrets[i] = r.secret()
 	}
-	return secrets, nil
+	return secrets, total, nil
 }
 
 func (s *secretDBStore) Get(ctx context.Context, id string) (Secret, error) {

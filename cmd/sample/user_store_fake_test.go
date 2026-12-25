@@ -19,13 +19,13 @@ type fakeUserStore struct {
 
 func newFakeUserStore() *fakeUserStore { return &fakeUserStore{nextID: 1, hashes: map[string]string{}} }
 
-func (s *fakeUserStore) List(ctx context.Context) ([]User, error) {
+func (s *fakeUserStore) List(ctx context.Context, limit, offset int) ([]User, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.users), nil
+	return fakePage(s.users, limit, offset), len(s.users), nil
 }
 
 func (s *fakeUserStore) Get(ctx context.Context, id string) (User, error) {
@@ -117,4 +117,10 @@ func (s *fakeUserStore) PasswordHash(ctx context.Context, userID string) (string
 		return "", ErrUserNotFound.Wrap(nil, "user "+userID)
 	}
 	return s.hashes[userID], nil
+}
+
+// fakePage returns a copy of up to limit items, after the first offset.
+func fakePage[T any](items []T, limit, offset int) []T {
+	items = items[min(offset, len(items)):]
+	return slices.Clone(items[:min(limit, len(items))])
 }
