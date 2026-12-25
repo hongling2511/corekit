@@ -8,6 +8,8 @@ BUF_VERSION           := v1.75.0
 # the runtime its generated code needs.
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
+SWAG_VERSION               := v1.16.6
+OAPI_CODEGEN_VERSION       := v2.9.0
 
 BIN                := $(CURDIR)/bin
 GOLANGCI_LINT      := $(BIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)/golangci-lint
@@ -15,6 +17,8 @@ GOVULNCHECK        := $(BIN)/govulncheck-$(GOVULNCHECK_VERSION)/govulncheck
 BUF                := $(BIN)/buf-$(BUF_VERSION)/buf
 PROTOC_GEN_GO      := $(BIN)/protoc-gen-go-$(PROTOC_GEN_GO_VERSION)/protoc-gen-go
 PROTOC_GEN_GO_GRPC := $(BIN)/protoc-gen-go-grpc-$(PROTOC_GEN_GO_GRPC_VERSION)/protoc-gen-go-grpc
+SWAG               := $(BIN)/swag-$(SWAG_VERSION)/swag
+OAPI_CODEGEN       := $(BIN)/oapi-codegen-$(OAPI_CODEGEN_VERSION)/oapi-codegen
 
 # The git ref buf breaking compares the proto files with; CI fetches it.
 BUF_BREAKING_AGAINST ?= origin/main
@@ -50,10 +54,11 @@ lint: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF)
 		echo "buf breaking: $(BUF_BREAKING_AGAINST) has no proto files under $(PROTO_DIR); nothing to compare"; \
 	fi
 
-# buf generates the gRPC code with the pinned plugins, then go generate
-# regenerates the rest. CI checks the result matches what is committed.
-gen: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC)
+# buf generates the gRPC code with the pinned plugins, gen-openapi.sh the
+# OpenAPI document and the SDK, then go generate regenerates the rest. CI checks the result matches what is committed.
+gen: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN)
 	PATH="$(dir $(PROTOC_GEN_GO)):$(dir $(PROTOC_GEN_GO_GRPC)):$$PATH" $(BUF) generate --clean
+	SWAG=$(SWAG) OAPI_CODEGEN=$(OAPI_CODEGEN) scripts/gen-openapi.sh
 	go generate ./...
 
 # Runs the sample service (its HTTP API on http.addr, default :8080, and its
@@ -69,7 +74,7 @@ run:
 docker:
 	@echo "docker: no image to build yet"
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC)
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN)
 
 $(GOLANGCI_LINT):
 	GOBIN=$(dir $@) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
@@ -85,3 +90,9 @@ $(PROTOC_GEN_GO):
 
 $(PROTOC_GEN_GO_GRPC):
 	GOBIN=$(dir $@) go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+
+$(SWAG):
+	GOBIN=$(dir $@) go install github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION)
+
+$(OAPI_CODEGEN):
+	GOBIN=$(dir $@) go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)

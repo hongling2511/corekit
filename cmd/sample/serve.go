@@ -20,6 +20,7 @@ import (
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/grpcx"
 	"github.com/hongling2511/corekit/httpx"
+	"github.com/hongling2511/corekit/log"
 	"github.com/hongling2511/corekit/middleware"
 	"github.com/hongling2511/corekit/obs"
 	"github.com/hongling2511/corekit/redisx"
@@ -41,6 +42,10 @@ const (
 	// fail, never return or panic, in place of the database and Redis checks of later stages.
 	demoChecksEnv = "SAMPLE_DEMO_CHECKS"
 )
+
+// authzChannel is the Redis channel that tells the instances sharing the
+// database that the authorization rules have changed.
+const authzChannel = "sample:authz:changed"
 
 type demoCheck struct {
 	name  string
@@ -142,17 +147,32 @@ func serveCommand(opts *Options) app.Command {
 				}, publicRoutes...) // the routes that hand out tokens stay open
 			}
 			// Authorization, after authentication, with the rules the database
-			// holds, kept in memory; its routes change them.
+			// holds, kept in memory; its routes change them, and the syncer
+			// loads the changes other instances make: at once when Redis
+			// tells of them, else at the next reload.
 			var authzRules *authzHandler
+			var authzSync *auth.Syncer
 			if opts.authzEnabled() {
 				authorizer, err := auth.NewCasbin(ctx, &opts.Authz)
 				if err != nil {
 					return err
 				}
-				svc := newAuthzService(tx, newAuthzRuleDBStore(tx), authorizer)
+				var changes auth.Changes
+				var notify func(ctx context.Context) error
+				if rdb != nil {
+					n := redisx.NewNotifier(rdb, authzChannel)
+					changes, notify = n, n.Notify
+				}
+				svc := newAuthzService(tx, newAuthzRuleDBStore(tx), authorizer, notify)
 				if err := svc.Load(ctx); err != nil {
 					return err
 				}
+				authzSync = auth.NewSyncer(&opts.Authz, func(ctx context.Context) error {
+					// A trace of its own, like a job's run.
+					ctx, traceID, end := tracer.StartServerSpan(ctx, "authz reload", nil)
+					defer end()
+					return svc.Load(log.WithTraceID(ctx, traceID))
+				}, changes)
 				opts.authorizer = authorizer
 				authzRules = &authzHandler{svc: svc, authorizer: authorizer, fail: httpx.Fail}
 			}
@@ -196,6 +216,9 @@ func serveCommand(opts *Options) app.Command {
 				// The worker starts before the HTTP server and stops after it:
 				// the tasks its last requests queue can still run.
 				components = append(components, newWorker(opts, rdb, tracer, metrics, demo))
+			}
+			if authzSync != nil {
+				components = append(components, authzSync) // stops after the servers it serves
 			}
 			components = append(components, server)
 			if opts.GRPC.Enabled() {

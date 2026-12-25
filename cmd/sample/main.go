@@ -149,7 +149,7 @@ func main() {
 	// the process log, set up by the start-up pipeline.
 	redis.SetLogger(redisLogger{})
 	opts := newOptions()
-	os.Exit(app.New("sample", opts, serveCommand(opts), workerCommand(opts), cronCommand(opts), migrateCommand(opts)).Run(context.Background(), os.Args[1:]))
+	os.Exit(app.New("sample", opts, serveCommand(opts), workerCommand(opts), cronCommand(opts), migrateCommand(opts), createUserCommand(opts)).Run(context.Background(), os.Args[1:]))
 }
 
 // redisLogger hands go-redis's log lines, such as a pool that fails to

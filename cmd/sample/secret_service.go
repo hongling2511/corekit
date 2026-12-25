@@ -16,8 +16,8 @@ type Secret struct {
 	ID     string `json:"id"`
 	UserID string `json:"user_id"`
 	Name   string `json:"name"`
-	Key    string `json:"key,omitempty"`
-}
+	Key    string `json:"key,omitempty"` // only in the answer to the secret's creation
+} //	@name	Secret
 
 // CreateSecret is the input to secretService.Create.
 type CreateSecret struct {

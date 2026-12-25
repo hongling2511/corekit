@@ -99,6 +99,21 @@ func (mr *MockuserStoreMockRecorder) List(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockuserStore)(nil).List), ctx)
 }
 
+// NameTaken mocks base method.
+func (m *MockuserStore) NameTaken(ctx context.Context, name string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NameTaken", ctx, name)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NameTaken indicates an expected call of NameTaken.
+func (mr *MockuserStoreMockRecorder) NameTaken(ctx, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NameTaken", reflect.TypeOf((*MockuserStore)(nil).NameTaken), ctx, name)
+}
+
 // Update mocks base method.
 func (m *MockuserStore) Update(ctx context.Context, u User) error {
 	m.ctrl.T.Helper()

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/hongling2511/corekit/auth"
 	"github.com/hongling2511/corekit/errx"
@@ -16,7 +18,7 @@ type AuthzRule struct {
 	ID     string   `json:"id"`
 	Type   string   `json:"type"`
 	Values []string `json:"values"`
-}
+} //	@name	AuthzRule
 
 // ruleLoader replaces the rules authorization evaluates: at once (Load),
 // or prepared first and put in force later by publish, which cannot fail
@@ -27,19 +29,23 @@ type ruleLoader interface {
 }
 
 // authzService manages the authorization rules: they live in the store and
-// in memory, in the loader, which it brings up to date on every change.
-// Only this process's memory: other instances load the rules when they
-// start.
+// in memory, in the loader, which it brings up to date on every change. It
+// then notifies the other instances, whose auth.Syncer loads the rules
+// anew.
 type authzService struct {
 	mu     sync.Mutex // held through a change and its load, so the last load is of the last change
 	tx     transactor
 	store  authzRuleStore
 	loader ruleLoader
+	notify func(ctx context.Context) error // tells the other instances of a change; nil for none to tell
 }
 
-func newAuthzService(tx transactor, store authzRuleStore, loader ruleLoader) *authzService {
-	return &authzService{tx: tx, store: store, loader: loader}
+func newAuthzService(tx transactor, store authzRuleStore, loader ruleLoader, notify func(ctx context.Context) error) *authzService {
+	return &authzService{tx: tx, store: store, loader: loader, notify: notify}
 }
+
+// notifyTimeout bounds how long a change waits for its notice to be sent.
+const notifyTimeout = 2 * time.Second
 
 // Load loads the stored rules into memory.
 func (s *authzService) Load(ctx context.Context) error {
@@ -89,11 +95,29 @@ func (s *authzService) Delete(ctx context.Context, id string) error {
 	return s.change(ctx, func(ctx context.Context) error { return s.store.Delete(ctx, id) })
 }
 
-// change makes the change f in a transaction, which commits only when the
+// change applies the change f and tells the other instances. The change has
+// committed by then: it is announced even when the request has ended, and
+// stands when that fails, reaching the others at their next reload.
+func (s *authzService) change(ctx context.Context, f func(ctx context.Context) error) error {
+	if err := s.apply(ctx, f); err != nil {
+		return err
+	}
+	if s.notify == nil {
+		return nil
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyTimeout)
+	defer cancel()
+	if err := s.notify(notifyCtx); err != nil {
+		slog.WarnContext(ctx, "authorization rule change not announced", "error", err.Error())
+	}
+	return nil
+}
+
+// apply makes the change f in a transaction, which commits only when the
 // rules as they are then build into a snapshot (else errx.ErrBind), and
 // puts that snapshot in force once it has committed: no request is decided
 // by rules that are not committed, and the database and memory agree.
-func (s *authzService) change(ctx context.Context, f func(ctx context.Context) error) error {
+func (s *authzService) apply(ctx context.Context, f func(ctx context.Context) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var publish func()

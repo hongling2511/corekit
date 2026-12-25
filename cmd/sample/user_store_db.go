@@ -62,6 +62,14 @@ func (s *userDBStore) Get(ctx context.Context, id string) (User, error) {
 	return r.user(), nil
 }
 
+func (s *userDBStore) NameTaken(ctx context.Context, name string) (bool, error) {
+	var rows []userRow
+	if err := s.tx.Conn(ctx).Where("name = ?", name).Limit(1).Find(&rows).Error; err != nil {
+		return false, dbError(ctx, err, "look up a user name")
+	}
+	return len(rows) > 0, nil
+}
+
 func (s *userDBStore) Create(ctx context.Context, name string) (User, error) {
 	r := userRow{Name: name}
 	if err := s.tx.Conn(ctx).Create(&r).Error; err != nil {
