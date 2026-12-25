@@ -427,6 +427,15 @@ type User struct {
 	Name string `json:"name"`
 }
 
+// ListAuthzRulesParams defines parameters for ListAuthzRules.
+type ListAuthzRulesParams struct {
+	// Page counts from 1
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize the most items in a page
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
 // ListAuthzRules200JSONResponseBodyCode defines model for ListAuthzRules200JSONResponseBody.Code.
 type ListAuthzRules200JSONResponseBodyCode int
 
@@ -445,6 +454,15 @@ type GetMe200JSONResponseBodyCode int
 // Refresh200JSONResponseBodyCode defines model for Refresh200JSONResponseBody.Code.
 type Refresh200JSONResponseBodyCode int
 
+// ListSecretsParams defines parameters for ListSecrets.
+type ListSecretsParams struct {
+	// Page counts from 1
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize the most items in a page
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
 // ListSecrets200JSONResponseBodyCode defines model for ListSecrets200JSONResponseBody.Code.
 type ListSecrets200JSONResponseBodyCode int
 
@@ -460,8 +478,26 @@ type GetSecret200JSONResponseBodyCode int
 // RenameSecret200JSONResponseBodyCode defines model for RenameSecret200JSONResponseBody.Code.
 type RenameSecret200JSONResponseBodyCode int
 
+// ListDeadTasksParams defines parameters for ListDeadTasks.
+type ListDeadTasksParams struct {
+	// Page counts from 1
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize the most items in a page
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
 // ListDeadTasks200JSONResponseBodyCode defines model for ListDeadTasks200JSONResponseBody.Code.
 type ListDeadTasks200JSONResponseBodyCode int
+
+// ListUsersParams defines parameters for ListUsers.
+type ListUsersParams struct {
+	// Page counts from 1
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize the most items in a page
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
 
 // ListUsers200JSONResponseBodyCode defines model for ListUsers200JSONResponseBody.Code.
 type ListUsers200JSONResponseBodyCode int
@@ -578,8 +614,10 @@ type ClientInterface interface {
 
 	// ListAuthzRules List the authorization rules
 	//
+	// A page of them, in creation order.
+	//
 	// Corresponds with GET /authz/rules (the `ListAuthzRules` operationId).
-	ListAuthzRules(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListAuthzRules(ctx context.Context, params *ListAuthzRulesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateAuthzRuleWithBody Add an authorization rule
 	//
@@ -639,10 +677,10 @@ type ClientInterface interface {
 
 	// ListSecrets List the secrets
 	//
-	// Without their keys.
+	// A page of them, in creation order, without their keys.
 	//
 	// Corresponds with GET /secrets (the `ListSecrets` operationId).
-	ListSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListSecrets(ctx context.Context, params *ListSecretsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateSecretWithBody Create a secret
 	//
@@ -690,19 +728,21 @@ type ClientInterface interface {
 
 	// ListDeadTasks List the dead tasks
 	//
-	// The most recent failure first, at most 100.
+	// A page of them, the most recent failure first.
 	//
 	// Corresponds with GET /tasks/dead (the `ListDeadTasks` operationId).
-	ListDeadTasks(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListDeadTasks(ctx context.Context, params *ListDeadTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListUsers List the users
 	//
+	// A page of them, in creation order.
+	//
 	// Corresponds with GET /users (the `ListUsers` operationId).
-	ListUsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListUsers(ctx context.Context, params *ListUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateUserWithBody Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -711,7 +751,7 @@ type ClientInterface interface {
 
 	// CreateUser Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -752,9 +792,11 @@ type ClientInterface interface {
 
 // ListAuthzRules List the authorization rules
 //
+// A page of them, in creation order.
+//
 // Corresponds with GET /authz/rules (the `ListAuthzRules` operationId).
-func (c *Client) ListAuthzRules(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListAuthzRulesRequest(c.Server)
+func (c *Client) ListAuthzRules(ctx context.Context, params *ListAuthzRulesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAuthzRulesRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -903,11 +945,11 @@ func (c *Client) Refresh(ctx context.Context, body RefreshJSONRequestBody, reqEd
 
 // ListSecrets List the secrets
 //
-// Without their keys.
+// A page of them, in creation order, without their keys.
 //
 // Corresponds with GET /secrets (the `ListSecrets` operationId).
-func (c *Client) ListSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListSecretsRequest(c.Server)
+func (c *Client) ListSecrets(ctx context.Context, params *ListSecretsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSecretsRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1024,11 +1066,11 @@ func (c *Client) RenameSecret(ctx context.Context, id string, body RenameSecretJ
 
 // ListDeadTasks List the dead tasks
 //
-// The most recent failure first, at most 100.
+// A page of them, the most recent failure first.
 //
 // Corresponds with GET /tasks/dead (the `ListDeadTasks` operationId).
-func (c *Client) ListDeadTasks(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListDeadTasksRequest(c.Server)
+func (c *Client) ListDeadTasks(ctx context.Context, params *ListDeadTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListDeadTasksRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1041,9 +1083,11 @@ func (c *Client) ListDeadTasks(ctx context.Context, reqEditors ...RequestEditorF
 
 // ListUsers List the users
 //
+// A page of them, in creation order.
+//
 // Corresponds with GET /users (the `ListUsers` operationId).
-func (c *Client) ListUsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListUsersRequest(c.Server)
+func (c *Client) ListUsers(ctx context.Context, params *ListUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListUsersRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1056,7 +1100,7 @@ func (c *Client) ListUsers(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // CreateUserWithBody Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1075,7 +1119,7 @@ func (c *Client) CreateUserWithBody(ctx context.Context, contentType string, bod
 
 // CreateUser Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -1174,7 +1218,7 @@ func (c *Client) WelcomeUser(ctx context.Context, id string, reqEditors ...Reque
 }
 
 // NewListAuthzRulesRequest constructs an http.Request for the ListAuthzRules method
-func NewListAuthzRulesRequest(server string) (*http.Request, error) {
+func NewListAuthzRulesRequest(server string, params *ListAuthzRulesParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -1190,6 +1234,45 @@ func NewListAuthzRulesRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page", *params.Page, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageSize != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page_size", *params.PageSize, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -1382,7 +1465,7 @@ func NewRefreshRequestWithBody(server string, contentType string, body io.Reader
 }
 
 // NewListSecretsRequest constructs an http.Request for the ListSecrets method
-func NewListSecretsRequest(server string) (*http.Request, error) {
+func NewListSecretsRequest(server string, params *ListSecretsParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -1398,6 +1481,45 @@ func NewListSecretsRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page", *params.Page, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageSize != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page_size", *params.PageSize, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -1564,7 +1686,7 @@ func NewRenameSecretRequestWithBody(server string, id string, contentType string
 }
 
 // NewListDeadTasksRequest constructs an http.Request for the ListDeadTasks method
-func NewListDeadTasksRequest(server string) (*http.Request, error) {
+func NewListDeadTasksRequest(server string, params *ListDeadTasksParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -1582,6 +1704,45 @@ func NewListDeadTasksRequest(server string) (*http.Request, error) {
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page", *params.Page, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageSize != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page_size", *params.PageSize, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -1591,7 +1752,7 @@ func NewListDeadTasksRequest(server string) (*http.Request, error) {
 }
 
 // NewListUsersRequest constructs an http.Request for the ListUsers method
-func NewListUsersRequest(server string) (*http.Request, error) {
+func NewListUsersRequest(server string, params *ListUsersParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -1607,6 +1768,45 @@ func NewListUsersRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Page != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page", *params.Page, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.PageSize != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "page_size", *params.PageSize, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -1852,10 +2052,12 @@ type ClientWithResponsesInterface interface {
 
 	// ListAuthzRulesWithResponse List the authorization rules
 	//
+	// A page of them, in creation order.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /authz/rules (the `ListAuthzRules` operationId).
-	ListAuthzRulesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListAuthzRulesResponse, error)
+	ListAuthzRulesWithResponse(ctx context.Context, params *ListAuthzRulesParams, reqEditors ...RequestEditorFn) (*ListAuthzRulesResponse, error)
 
 	// CreateAuthzRuleWithBodyWithResponse Add an authorization rule
 	//
@@ -1919,12 +2121,12 @@ type ClientWithResponsesInterface interface {
 
 	// ListSecretsWithResponse List the secrets
 	//
-	// Without their keys.
+	// A page of them, in creation order, without their keys.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /secrets (the `ListSecrets` operationId).
-	ListSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListSecretsResponse, error)
+	ListSecretsWithResponse(ctx context.Context, params *ListSecretsParams, reqEditors ...RequestEditorFn) (*ListSecretsResponse, error)
 
 	// CreateSecretWithBodyWithResponse Create a secret
 	//
@@ -1976,23 +2178,25 @@ type ClientWithResponsesInterface interface {
 
 	// ListDeadTasksWithResponse List the dead tasks
 	//
-	// The most recent failure first, at most 100.
+	// A page of them, the most recent failure first.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /tasks/dead (the `ListDeadTasks` operationId).
-	ListDeadTasksWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListDeadTasksResponse, error)
+	ListDeadTasksWithResponse(ctx context.Context, params *ListDeadTasksParams, reqEditors ...RequestEditorFn) (*ListDeadTasksResponse, error)
 
 	// ListUsersWithResponse List the users
+	//
+	// A page of them, in creation order.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /users (the `ListUsers` operationId).
-	ListUsersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListUsersResponse, error)
+	ListUsersWithResponse(ctx context.Context, params *ListUsersParams, reqEditors ...RequestEditorFn) (*ListUsersResponse, error)
 
 	// CreateUserWithBodyWithResponse Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2001,7 +2205,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateUserWithResponse Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2070,6 +2274,8 @@ type ListAuthzRulesResponse struct {
 		// Example: 4bf92f3577b34da6a3ce929d0e0e4736
 		TraceId string `json:"trace_id"`
 	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Failure
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
@@ -2100,6 +2306,11 @@ func (r ListAuthzRulesResponse) GetJSON200() *struct {
 	TraceId string `json:"trace_id"`
 } {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListAuthzRulesResponse) GetJSON400() *Failure {
+	return r.JSON400
 }
 
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
@@ -2654,6 +2865,8 @@ type ListSecretsResponse struct {
 		// Example: 4bf92f3577b34da6a3ce929d0e0e4736
 		TraceId string `json:"trace_id"`
 	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Failure
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
@@ -2684,6 +2897,11 @@ func (r ListSecretsResponse) GetJSON200() *struct {
 	TraceId string `json:"trace_id"`
 } {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListSecretsResponse) GetJSON400() *Failure {
+	return r.JSON400
 }
 
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
@@ -3172,6 +3390,8 @@ type ListDeadTasksResponse struct {
 		// Example: 4bf92f3577b34da6a3ce929d0e0e4736
 		TraceId string `json:"trace_id"`
 	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Failure
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
@@ -3202,6 +3422,11 @@ func (r ListDeadTasksResponse) GetJSON200() *struct {
 	TraceId string `json:"trace_id"`
 } {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListDeadTasksResponse) GetJSON400() *Failure {
+	return r.JSON400
 }
 
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
@@ -3272,6 +3497,8 @@ type ListUsersResponse struct {
 		// Example: 4bf92f3577b34da6a3ce929d0e0e4736
 		TraceId string `json:"trace_id"`
 	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Failure
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
@@ -3302,6 +3529,11 @@ func (r ListUsersResponse) GetJSON200() *struct {
 	TraceId string `json:"trace_id"`
 } {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListUsersResponse) GetJSON400() *Failure {
+	return r.JSON400
 }
 
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
@@ -3375,6 +3607,8 @@ type CreateUserResponse struct {
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Failure
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Failure
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *Failure
 }
@@ -3413,6 +3647,11 @@ func (r CreateUserResponse) GetJSON401() *Failure {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r CreateUserResponse) GetJSON403() *Failure {
 	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateUserResponse) GetJSON409() *Failure {
+	return r.JSON409
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -3680,6 +3919,8 @@ type UpdateUserResponse struct {
 	JSON403 *Failure
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *Failure
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Failure
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *Failure
 }
@@ -3723,6 +3964,11 @@ func (r UpdateUserResponse) GetJSON403() *Failure {
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
 func (r UpdateUserResponse) GetJSON404() *Failure {
 	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateUserResponse) GetJSON409() *Failure {
+	return r.JSON409
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -3862,11 +4108,13 @@ func (r WelcomeUserResponse) ContentType() string {
 
 // ListAuthzRulesWithResponse List the authorization rules
 //
+// A page of them, in creation order.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /authz/rules (the `ListAuthzRules` operationId).
-func (c *ClientWithResponses) ListAuthzRulesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListAuthzRulesResponse, error) {
-	rsp, err := c.ListAuthzRules(ctx, reqEditors...)
+func (c *ClientWithResponses) ListAuthzRulesWithResponse(ctx context.Context, params *ListAuthzRulesParams, reqEditors ...RequestEditorFn) (*ListAuthzRulesResponse, error) {
+	rsp, err := c.ListAuthzRules(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -3983,13 +4231,13 @@ func (c *ClientWithResponses) RefreshWithResponse(ctx context.Context, body Refr
 
 // ListSecretsWithResponse List the secrets
 //
-// Without their keys.
+// A page of them, in creation order, without their keys.
 //
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /secrets (the `ListSecrets` operationId).
-func (c *ClientWithResponses) ListSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListSecretsResponse, error) {
-	rsp, err := c.ListSecrets(ctx, reqEditors...)
+func (c *ClientWithResponses) ListSecretsWithResponse(ctx context.Context, params *ListSecretsParams, reqEditors ...RequestEditorFn) (*ListSecretsResponse, error) {
+	rsp, err := c.ListSecrets(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -4082,13 +4330,13 @@ func (c *ClientWithResponses) RenameSecretWithResponse(ctx context.Context, id s
 
 // ListDeadTasksWithResponse List the dead tasks
 //
-// The most recent failure first, at most 100.
+// A page of them, the most recent failure first.
 //
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /tasks/dead (the `ListDeadTasks` operationId).
-func (c *ClientWithResponses) ListDeadTasksWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListDeadTasksResponse, error) {
-	rsp, err := c.ListDeadTasks(ctx, reqEditors...)
+func (c *ClientWithResponses) ListDeadTasksWithResponse(ctx context.Context, params *ListDeadTasksParams, reqEditors ...RequestEditorFn) (*ListDeadTasksResponse, error) {
+	rsp, err := c.ListDeadTasks(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -4097,11 +4345,13 @@ func (c *ClientWithResponses) ListDeadTasksWithResponse(ctx context.Context, req
 
 // ListUsersWithResponse List the users
 //
+// A page of them, in creation order.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /users (the `ListUsers` operationId).
-func (c *ClientWithResponses) ListUsersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListUsersResponse, error) {
-	rsp, err := c.ListUsers(ctx, reqEditors...)
+func (c *ClientWithResponses) ListUsersWithResponse(ctx context.Context, params *ListUsersParams, reqEditors ...RequestEditorFn) (*ListUsersResponse, error) {
+	rsp, err := c.ListUsers(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -4110,7 +4360,7 @@ func (c *ClientWithResponses) ListUsersWithResponse(ctx context.Context, reqEdit
 
 // CreateUserWithBodyWithResponse Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4125,7 +4375,7 @@ func (c *ClientWithResponses) CreateUserWithBodyWithResponse(ctx context.Context
 
 // CreateUserWithResponse Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4244,6 +4494,13 @@ func ParseListAuthzRulesResponse(rsp *http.Response) (*ListAuthzRulesResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Failure
@@ -4640,6 +4897,13 @@ func ParseListSecretsResponse(rsp *http.Response) (*ListSecretsResponse, error) 
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Failure
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5000,6 +5264,13 @@ func ParseListDeadTasksResponse(rsp *http.Response) (*ListDeadTasksResponse, err
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Failure
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5065,6 +5336,13 @@ func ParseListUsersResponse(rsp *http.Response) (*ListUsersResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
 		var dest Failure
@@ -5149,6 +5427,13 @@ func ParseCreateUserResponse(rsp *http.Response) (*CreateUserResponse, error) {
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Failure
@@ -5366,6 +5651,13 @@ func ParseUpdateUserResponse(rsp *http.Response) (*UpdateUserResponse, error) {
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Failure

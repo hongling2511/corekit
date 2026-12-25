@@ -20,25 +20,34 @@ func (h *userHandler) routes(r gin.IRouter) {
 	r.GET("/me", h.me)
 }
 
-// list answers every user.
+// list answers a page of the users.
 //
-//	@Summary	List the users
-//	@ID			listUsers
-//	@Tags		users
-//	@Produce	json
-//	@Security	Bearer
-//	@Success	200		{object}	Envelope{data=object{items=[]User,total=int}}
-//	@Failure	401		{object}	Failure	"100003 unauthenticated"
-//	@Failure	403		{object}	Failure	"100004 permission denied"
-//	@Failure	default	{object}	Failure	"any other failure"
-//	@Router		/users [get]
+//	@Summary		List the users
+//	@Description	A page of them, in creation order.
+//	@ID				listUsers
+//	@Tags			users
+//	@Produce		json
+//	@Param			page		query	int	false	"counts from 1"				minimum(1)	default(1)
+//	@Param			page_size	query	int	false	"the most items in a page"	minimum(1)	maximum(100)	default(20)
+//	@Security		Bearer
+//	@Success		200		{object}	Envelope{data=object{items=[]User,total=int}}
+//	@Failure		400		{object}	Failure	"100002 invalid request parameters"
+//	@Failure		401		{object}	Failure	"100003 unauthenticated"
+//	@Failure		403		{object}	Failure	"100004 permission denied"
+//	@Failure		default	{object}	Failure	"any other failure"
+//	@Router			/users [get]
 func (h *userHandler) list(c *gin.Context) {
-	users, err := h.svc.List(c.Request.Context())
+	page, err := httpx.BindPage(c)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	httpx.List(c, users, len(users))
+	users, total, err := h.svc.List(c.Request.Context(), page.Limit(), page.Offset())
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.List(c, users, total)
 }
 
 // get answers one user.
@@ -79,7 +88,7 @@ type createUserRequest struct {
 // create makes a user, with their first secret.
 //
 //	@Summary		Create a user
-//	@Description	The user gets a first secret, named default. Without a password they cannot log in.
+//	@Description	Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //	@ID				createUser
 //	@Tags			users
 //	@Accept			json
@@ -90,6 +99,7 @@ type createUserRequest struct {
 //	@Failure		400		{object}	Failure	"100002 invalid request parameters"
 //	@Failure		401		{object}	Failure	"100003 unauthenticated"
 //	@Failure		403		{object}	Failure	"100004 permission denied"
+//	@Failure		409		{object}	Failure	"110004 user name already exists"
 //	@Failure		default	{object}	Failure	"any other failure"
 //	@Router			/users [post]
 func (h *userHandler) create(c *gin.Context) {
@@ -121,6 +131,7 @@ func (h *userHandler) create(c *gin.Context) {
 //	@Failure	401		{object}	Failure	"100003 unauthenticated"
 //	@Failure	403		{object}	Failure	"100004 permission denied"
 //	@Failure	404		{object}	Failure	"110001 user not found"
+//	@Failure	409		{object}	Failure	"110004 user name already exists"
 //	@Failure	default	{object}	Failure	"any other failure"
 //	@Router		/users/{id} [put]
 func (h *userHandler) update(c *gin.Context) {

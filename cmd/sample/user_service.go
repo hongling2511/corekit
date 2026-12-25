@@ -68,37 +68,20 @@ func newUserService(tx transactor, store userStore, credentials credentialStore,
 	return &userService{tx: tx, store: store, credentials: credentials, secrets: secrets}
 }
 
-// List returns every user in creation order.
-func (s *userService) List(ctx context.Context) ([]User, error) { return s.store.List(ctx) }
+// List returns up to limit users in creation order, after the first offset,
+// and how many there are in all.
+func (s *userService) List(ctx context.Context, limit, offset int) ([]User, int, error) {
+	return s.store.List(ctx, limit, offset)
+}
 
 // Get returns the user with id, or ErrUserNotFound.
 func (s *userService) Get(ctx context.Context, id string) (User, error) { return s.store.Get(ctx, id) }
 
-// errUserExists is the error of CreateNamed when the name is taken.
-var errUserExists = errors.New("a user with this name already exists")
-
-// CreateNamed is Create for a user who must log in and whose name no other
-// user has: a name that is taken is errUserExists, and an empty password
-// errx.ErrBind. The database does not keep names unique, and Create does
-// not check them: two calls at the same moment may both succeed.
-func (s *userService) CreateNamed(ctx context.Context, in CreateUser) (User, error) {
-	if in.Password == "" {
-		return User{}, errx.ErrBind.Wrap(nil, "the password is empty")
-	}
-	taken, err := s.store.NameTaken(ctx, in.Name)
-	if err != nil {
-		return User{}, err
-	}
-	if taken {
-		return User{}, fmt.Errorf("%w: %q", errUserExists, in.Name)
-	}
-	return s.Create(ctx, in)
-}
-
 // Create adds a user with its password, kept only as a bcrypt hash, and
 // its initial secret, and returns the user with its new ID. All are
 // created in one transaction: when any fails, none is kept. An empty or
-// too long name, or a too long password, is errx.ErrBind.
+// too long name, or a too long password, is errx.ErrBind; a name another
+// user has, ignoring case, is ErrUserNameTaken.
 func (s *userService) Create(ctx context.Context, in CreateUser) (User, error) {
 	if in.Name == "" {
 		return User{}, errx.ErrBind.Wrap(nil, "the user name is empty")
@@ -136,7 +119,8 @@ func (s *userService) Create(ctx context.Context, in CreateUser) (User, error) {
 	return created, nil
 }
 
-// Update renames the user with id and returns it, or ErrUserNotFound.
+// Update renames the user with id and returns it, or ErrUserNotFound, or
+// ErrUserNameTaken when another user has that name, ignoring case.
 func (s *userService) Update(ctx context.Context, id string, in UpdateUser) (User, error) {
 	u := User{ID: id, Name: in.Name}
 	if err := s.store.Update(ctx, u); err != nil {

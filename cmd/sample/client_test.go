@@ -33,7 +33,7 @@ func TestSDKManagesUsersAndSecrets(t *testing.T) {
 	anonymous, err := sdk.New(base)
 	require.NoError(t, err)
 
-	_, err = anonymous.ListUsersWithResponse(ctx)
+	_, err = anonymous.ListUsersWithResponse(ctx, nil)
 	assertSDKError(t, err, http.StatusUnauthorized, 100003, "unauthenticated")
 	_, err = anonymous.LoginWithResponse(ctx, sdk.LoginRequest{UserId: root.ID, Password: "wrong"})
 	assertSDKError(t, err, http.StatusUnauthorized, 100003, "unauthenticated")
@@ -54,9 +54,14 @@ func TestSDKManagesUsersAndSecrets(t *testing.T) {
 	got, err := c.GetUserWithResponse(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, renamed.JSON200.Data, got.JSON200.Data)
-	users, err := c.ListUsersWithResponse(ctx)
+	users, err := c.ListUsersWithResponse(ctx, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []sdk.User{me.JSON200.Data, got.JSON200.Data}, users.JSON200.Data.Items)
+	assert.Equal(t, 2, users.JSON200.Data.Total)
+	page, size := 2, 1
+	users, err = c.ListUsersWithResponse(ctx, &sdk.ListUsersParams{Page: &page, PageSize: &size})
+	require.NoError(t, err)
+	assert.Equal(t, []sdk.User{got.JSON200.Data}, users.JSON200.Data.Items)
 	assert.Equal(t, 2, users.JSON200.Data.Total)
 
 	_, err = c.CreateSecretWithResponse(ctx, sdk.CreateSecretRequest{UserId: id, Name: "ci"})
@@ -70,7 +75,7 @@ func TestSDKManagesUsersAndSecrets(t *testing.T) {
 	secret, err := c.GetSecretWithResponse(ctx, secretID)
 	require.NoError(t, err)
 	assert.Equal(t, sdk.Secret{Id: secretID, UserId: root.ID, Name: "deploy"}, secret.JSON200.Data)
-	secrets, err := c.ListSecretsWithResponse(ctx)
+	secrets, err := c.ListSecretsWithResponse(ctx, nil)
 	require.NoError(t, err)
 	assert.Contains(t, secrets.JSON200.Data.Items, secret.JSON200.Data)
 
@@ -121,6 +126,10 @@ func TestClientCLIManagesUsersAndSecrets(t *testing.T) {
 	assert.Equal(t, sdk.User{Id: ada.Id, Name: "ada l"}, ctlJSON[sdk.User](t, env, "users", "update", ada.Id, "ada l"))
 	assert.Equal(t, "ada l", ctlJSON[sdk.User](t, env, "users", "get", ada.Id).Name)
 	assert.Len(t, ctlJSON[[]sdk.User](t, env, "users", "list"), 2)
+	r = ctl(t, env, "users", "list", "--page=2", "--page-size=1")
+	assert.Equal(t, "ID  NAME\n"+ada.Id+"   ada l\n", r.Stdout)
+	assert.Equal(t, "page 2: 1 of 2\n", r.Stderr)
+	assert.Contains(t, ctl(t, env, "users", "list", "--page-size=101").Stderr, "code 100002")
 
 	ci := ctlJSON[sdk.Secret](t, env, "secrets", "create", root.ID, "ci")
 	assert.NotNil(t, ci.Key)
@@ -128,6 +137,7 @@ func TestClientCLIManagesUsersAndSecrets(t *testing.T) {
 	assert.Equal(t, deploy, ctlJSON[sdk.Secret](t, env, "secrets", "update", ci.Id, "deploy"))
 	assert.Equal(t, deploy, ctlJSON[sdk.Secret](t, env, "secrets", "get", ci.Id))
 	assert.Contains(t, ctlJSON[[]sdk.Secret](t, env, "secrets", "list"), deploy)
+	assert.Equal(t, []sdk.Secret{deploy}, ctlJSON[[]sdk.Secret](t, env, "secrets", "list", "--page=3", "--page-size=1"), "after the two default ones")
 	r = ctl(t, env, "secrets", "get", ci.Id)
 	assert.Equal(t, "ID  USER_ID  NAME\n"+ci.Id+"   "+root.ID+"        deploy\n", r.Stdout)
 

@@ -26,16 +26,16 @@ func migrations(driver string) (fs.FS, error) {
 //
 //go:generate go tool mockgen -source=user_store.go -destination=user_store_mock_test.go -package=main
 type userStore interface {
-	// List returns every user in creation order.
-	List(ctx context.Context) ([]User, error)
+	// List returns up to limit users in creation order, after the first
+	// offset, and how many there are in all.
+	List(ctx context.Context, limit, offset int) (users []User, total int, err error)
 	// Get returns the user with id, or ErrUserNotFound.
 	Get(ctx context.Context, id string) (User, error)
-	// NameTaken reports whether a user is named name, as the database
-	// compares names: MySQL by default ignores case.
-	NameTaken(ctx context.Context, name string) (bool, error)
-	// Create adds a user named name and returns it with its new ID.
+	// Create adds a user named name and returns it with its new ID, or
+	// returns ErrUserNameTaken when another has that name, ignoring case.
 	Create(ctx context.Context, name string) (User, error)
-	// Update renames the user with u.ID, or returns ErrUserNotFound.
+	// Update renames the user with u.ID, or returns ErrUserNotFound, or
+	// ErrUserNameTaken as Create does.
 	Update(ctx context.Context, u User) error
 	// Delete removes the user with id, or returns ErrUserNotFound.
 	Delete(ctx context.Context, id string) error
