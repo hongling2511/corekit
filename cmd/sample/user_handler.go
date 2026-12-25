@@ -88,7 +88,7 @@ type createUserRequest struct {
 // create makes a user, with their first secret.
 //
 //	@Summary		Create a user
-//	@Description	The user gets a first secret, named default. Without a password they cannot log in.
+//	@Description	Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //	@ID				createUser
 //	@Tags			users
 //	@Accept			json
@@ -99,6 +99,7 @@ type createUserRequest struct {
 //	@Failure		400		{object}	Failure	"100002 invalid request parameters"
 //	@Failure		401		{object}	Failure	"100003 unauthenticated"
 //	@Failure		403		{object}	Failure	"100004 permission denied"
+//	@Failure		409		{object}	Failure	"110004 user name already exists"
 //	@Failure		default	{object}	Failure	"any other failure"
 //	@Router			/users [post]
 func (h *userHandler) create(c *gin.Context) {
@@ -130,6 +131,7 @@ func (h *userHandler) create(c *gin.Context) {
 //	@Failure	401		{object}	Failure	"100003 unauthenticated"
 //	@Failure	403		{object}	Failure	"100004 permission denied"
 //	@Failure	404		{object}	Failure	"110001 user not found"
+//	@Failure	409		{object}	Failure	"110004 user name already exists"
 //	@Failure	default	{object}	Failure	"any other failure"
 //	@Router		/users/{id} [put]
 func (h *userHandler) update(c *gin.Context) {

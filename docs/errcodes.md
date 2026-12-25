@@ -16,3 +16,4 @@
 | 110001 | 404 | 5 | user not found |
 | 110002 | 404 | 5 | secret not found |
 | 110003 | 404 | 5 | authorization rule not found |
+| 110004 | 409 | 6 | user name already exists |

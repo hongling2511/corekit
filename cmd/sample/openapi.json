@@ -1581,7 +1581,7 @@
         ]
       },
       "post": {
-        "description": "The user gets a first secret, named default. Without a password they cannot log in.",
+        "description": "Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.",
         "operationId": "createUser",
         "requestBody": {
           "content": {
@@ -1650,6 +1650,16 @@
               }
             },
             "description": "100004 permission denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "110004 user name already exists"
           },
           "default": {
             "content": {
@@ -1945,6 +1955,16 @@
               }
             },
             "description": "110001 user not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "110004 user name already exists"
           },
           "default": {
             "content": {

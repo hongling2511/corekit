@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +121,39 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 				assert.Equal(t, 5, total)
 			}
 		}
+	})
+	t.Run("refuses a name another user has as the fake does", func(t *testing.T) {
+		for _, s := range []userStore{newStore(t), newFakeUserStore()} {
+			long := strings.Repeat("é", 255)
+			for _, name := range []string{"José", "Jose", long} { // an accent makes another name
+				_, err := s.Create(ctx, name)
+				require.NoError(t, err, "%T: %s", s, name)
+			}
+			bob, err := s.Create(ctx, "bob")
+			require.NoError(t, err)
+
+			for _, name := range []string{"José", "jOSÉ", "BOB", strings.ToUpper(long)} {
+				_, err := s.Create(ctx, name)
+				assert.Equal(t, ErrUserNameTaken, errx.Translate(err), "%T: %s", s, name)
+			}
+			assert.Equal(t, ErrUserNameTaken, errx.Translate(s.Update(ctx, User{ID: bob.ID, Name: "JOSE"})), "%T", s)
+			assert.Equal(t, ErrUserNotFound, errx.Translate(s.Update(ctx, User{ID: "42", Name: "nobody"})), "%T", s)
+			require.NoError(t, s.Update(ctx, User{ID: bob.ID, Name: "bob"}), "%T: their own name", s)
+			require.NoError(t, s.Update(ctx, User{ID: bob.ID, Name: "Bob"}), "%T: their own name in another case", s)
+			_, total, err := s.List(ctx, 20, 0)
+			require.NoError(t, err)
+			assert.Equal(t, 4, total)
+		}
+	})
+	t.Run("reports another unique index's refusal as the database error code", func(t *testing.T) {
+		s := newStore(t)
+		require.NoError(t, s.tx.Conn(ctx).Exec("CREATE UNIQUE INDEX uq_other ON users (password_hash)").Error)
+		_, err := s.Create(ctx, "ada")
+		require.NoError(t, err)
+
+		_, err = s.Create(ctx, "bob") // both without a password
+
+		assert.Equal(t, errx.ErrDatabase, errx.Translate(err))
 	})
 	t.Run("lists none as empty", func(t *testing.T) {
 		users, total, err := newStore(t).List(ctx, 20, 0)

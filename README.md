@@ -43,6 +43,21 @@ Each user has secrets (`/secrets`, the same CRUD and list shape; a secret is an 
 
 `sample migrate --db.dsn=...` brings the database to the latest version with the goose SQL files in `cmd/sample/migrations/<db.driver>` (`mysql` and `postgres`, the same versions in each dialect), embedded in the binary (`db.Migrate`, which picks the goose dialect of the open database); it runs the same start-up pipeline as every subcommand and is safe to run again. Run it before `serve`, as a step of its own in the deployment (a job or init step), never from every replica: migrations of one database must run one at a time, and `migrate` takes no lock to serialise concurrent runs.
 
+### Unique user names
+
+No two users have the same name, ignoring case (`Ada` and `ada` are one name, `jose` and `josé` are two). The database enforces it, with the unique index `uq_users_name` (migration `00007`), so it holds for `POST /users`, `PUT /users/:id` and `create-user` alike, also at the same moment: a name already taken is `110004 user name already exists` (409). The index needs MySQL 8.0.13 or later; on PostgreSQL, which letters have a lower case depends on the database's locale (with `C`, only a to z).
+
+On a database where names already repeat, the migration fails, names the index `uq_users_name` and changes nothing. It never renames or deletes a user. Before upgrading, list the names that repeat, with the IDs of their users:
+
+```sql
+-- MySQL
+SELECT LOWER(name) COLLATE utf8mb4_0900_bin AS n, COUNT(*), GROUP_CONCAT(id ORDER BY id) FROM users GROUP BY n HAVING COUNT(*) > 1;
+-- PostgreSQL
+SELECT lower(name) AS n, COUNT(*), string_agg(id::text, ',' ORDER BY id) FROM users GROUP BY n HAVING COUNT(*) > 1;
+```
+
+Rename or delete all but one user of each name (`PUT` or `DELETE /users/:id`; deleting a user deletes their secrets), until the query answers nothing, then run `sample migrate` (again).
+
 `testkit` is the test support: `StartMySQL` and `StartPostgres` run MySQL and PostgreSQL in containers (`NewDatabase` gives each test a fresh database, `Stop` simulates an outage; `Shared` starts one on first use for all the tests of a package, which terminates it in `TestMain`), `Binaries` builds the program under test once per test process (with `-race` when the tests run with it) and `Close` removes it, `Start` and `Run` run it as a subprocess and read its JSON log lines (`WaitFor` also matches a line already read but not yet returned, so several lines can be awaited in any order), and `Do`, `AssertOK` and `AssertFail` check the response envelope, every field present (`code` a number, `data` possibly null). Its I/O functions take a context first and stop when it is done. The store's database implementation is tested on real MySQL and real PostgreSQL with the same tests, the service on the fake; both suites run in `make test`.
 
 ## HTTP
@@ -57,7 +72,7 @@ Lists answer one page. `httpx.BindPage` reads the query parameters `page` (from 
 
 The optional middleware `auth` (enable it in `middleware.enabled`) runs the strategy the program hands it with `middleware.Registry.SetAuthenticator` (the sample passes `auth.Authenticate` with its strategy) and answers any other request with the `100003` envelope and 401, unmatched routes included; the route templates given there pass without authentication. On success the identity goes into the request context (`auth.IdentityFrom`), and every log record made with that context, the access log included, carries it as `user_id`. What a strategy logs while it works, such as Basic's password lookup, is held (`log.Hold`) until the outcome is known: it then carries the verified `user_id`, or no user when authentication fails, never the name the request claims. The library's authentication errors never quote the request's token, credentials or scheme; the sample's password check fails with a fixed summary that names no user either, so nothing from the `Authorization` header reaches the log.
 
-The sample stores each user's password, optional on `POST /users` (`{"name", "password"}`), only as a bcrypt hash (`users.password_hash`, migration `00004` for MySQL and PostgreSQL); reads of a user never carry it. `POST /login` with `{"user_id", "password"}` answers `{"token", "expires_at"}` (a user ID stands for the username: names are not unique), `POST /refresh` with `{"token"}` answers a new one while the user still exists and their password is unchanged since the login; both are served only with the `auth` middleware on, which lets them through unauthenticated; a wrong password, an unknown user and a user without a password all answer `100003`. `GET /me` answers the current user, which the service layer reads from the context.
+The sample stores each user's password, optional on `POST /users` (`{"name", "password"}`), only as a bcrypt hash (`users.password_hash`, migration `00004` for MySQL and PostgreSQL); reads of a user never carry it. `POST /login` with `{"user_id", "password"}` answers `{"token", "expires_at"}` (a user ID stands for the username), `POST /refresh` with `{"token"}` answers a new one while the user still exists and their password is unchanged since the login; both are served only with the `auth` middleware on, which lets them through unauthenticated; a wrong password, an unknown user and a user without a password all answer `100003`. `GET /me` answers the current user, which the service layer reads from the context.
 
 With `auth` on, creating a user needs a login, so `sample create-user` makes the first one, and any later one, straight on the database `db.*` names (migrated first). It runs the same start-up pipeline as the other subcommands and the same service as `POST /users`, with the same checks (a name of 1 to 255 characters, a password of at most 72 bytes) and hashing, then exits:
 
@@ -66,7 +81,7 @@ printf %s "$PASSWORD" | sample create-user --name ada            # on standard i
 SAMPLE_USER_PASSWORD="$PASSWORD" sample create-user --name ada   # or in the environment
 ```
 
-It logs `user created` with the `id` the user logs in with. The password is required, never an argument, and is not logged; on a terminal, without the variable, the command stops instead of prompting. An invalid name or password, or a name another user already has, exits non-zero with the reason and creates nothing. `POST /users` does allow a name twice, and the database does not forbid it, so two `create-user` runs at the same moment can too. To make the new user the first admin, see [Authorization](#authorization).
+It logs `user created` with the `id` the user logs in with. The password is required, never an argument, and is not logged; on a terminal, without the variable, the command stops instead of prompting. An invalid name or password, or a name another user already has, exits non-zero with the reason and creates nothing. To make the new user the first admin, see [Authorization](#authorization).
 
 ### Signing requests with an API key
 

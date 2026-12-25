@@ -31,12 +31,11 @@ type userStore interface {
 	List(ctx context.Context, limit, offset int) (users []User, total int, err error)
 	// Get returns the user with id, or ErrUserNotFound.
 	Get(ctx context.Context, id string) (User, error)
-	// NameTaken reports whether a user is named name, as the database
-	// compares names: MySQL by default ignores case.
-	NameTaken(ctx context.Context, name string) (bool, error)
-	// Create adds a user named name and returns it with its new ID.
+	// Create adds a user named name and returns it with its new ID, or
+	// returns ErrUserNameTaken when another has that name, ignoring case.
 	Create(ctx context.Context, name string) (User, error)
-	// Update renames the user with u.ID, or returns ErrUserNotFound.
+	// Update renames the user with u.ID, or returns ErrUserNotFound, or
+	// ErrUserNameTaken as Create does.
 	Update(ctx context.Context, u User) error
 	// Delete removes the user with id, or returns ErrUserNotFound.
 	Delete(ctx context.Context, id string) error

@@ -44,6 +44,9 @@ var ErrSecretNotFound = errx.Register(110002, http.StatusNotFound, "secret not f
 // ErrAuthzRuleNotFound is the error of a rule ID that names no authorization rule.
 var ErrAuthzRuleNotFound = errx.Register(110003, http.StatusNotFound, "authorization rule not found")
 
+// ErrUserNameTaken is the error of a user name another user has, ignoring case.
+var ErrUserNameTaken = errx.Register(110004, http.StatusConflict, "user name already exists")
+
 // Options is the sample's options object. The start-up pipeline declares,
 // completes and validates its blocks; its own methods cover only the token,
 // with_cron and the JWT key auth needs.

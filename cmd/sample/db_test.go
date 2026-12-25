@@ -388,8 +388,8 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 		d    *driver
 		want string // the list statement, as logged
 	}{
-		{mysqlDriver, `"sql":"SELECT * FROM ` + "`users`" + ` ORDER BY id"`},
-		{postgresDriver, `"sql":"SELECT * FROM \"users\" ORDER BY id"`},
+		{mysqlDriver, `"sql":"SELECT * FROM ` + "`users`" + ` ORDER BY id LIMIT ?"`},
+		{postgresDriver, `"sql":"SELECT * FROM \"users\" ORDER BY id LIMIT $1`},
 	} {
 		t.Run(tt.d.name, func(t *testing.T) {
 			s, base := startHTTP(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--log.level=debug")...)
@@ -403,10 +403,13 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 					sqlLines = append(sqlLines, l)
 				}
 			}
-			require.Len(t, sqlLines, 1, "one statement for the list")
-			assert.Contains(t, sqlLines[0].raw, `"level":"DEBUG"`)
-			assert.Contains(t, sqlLines[0].raw, tt.want)
-			assert.NotContains(t, sqlLines[0].raw, `"slow"`, "below the threshold")
+			require.Len(t, sqlLines, 2, "a count and a page for the list")
+			assert.Contains(t, sqlLines[0].raw, `"sql":"SELECT count(*) FROM `)
+			assert.Contains(t, sqlLines[1].raw, tt.want)
+			for _, l := range sqlLines {
+				assert.Contains(t, l.raw, `"level":"DEBUG"`)
+				assert.NotContains(t, l.raw, `"slow"`, "below the threshold")
+			}
 		})
 	}
 }

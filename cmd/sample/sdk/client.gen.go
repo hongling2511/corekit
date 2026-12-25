@@ -742,7 +742,7 @@ type ClientInterface interface {
 
 	// CreateUserWithBody Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -751,7 +751,7 @@ type ClientInterface interface {
 
 	// CreateUser Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1100,7 +1100,7 @@ func (c *Client) ListUsers(ctx context.Context, params *ListUsersParams, reqEdit
 
 // CreateUserWithBody Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1119,7 +1119,7 @@ func (c *Client) CreateUserWithBody(ctx context.Context, contentType string, bod
 
 // CreateUser Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2196,7 +2196,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateUserWithBodyWithResponse Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2205,7 +2205,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateUserWithResponse Create a user
 	//
-	// The user gets a first secret, named default. Without a password they cannot log in.
+	// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -3607,6 +3607,8 @@ type CreateUserResponse struct {
 	JSON401 *Failure
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Failure
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Failure
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *Failure
 }
@@ -3645,6 +3647,11 @@ func (r CreateUserResponse) GetJSON401() *Failure {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r CreateUserResponse) GetJSON403() *Failure {
 	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateUserResponse) GetJSON409() *Failure {
+	return r.JSON409
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -3912,6 +3919,8 @@ type UpdateUserResponse struct {
 	JSON403 *Failure
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *Failure
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Failure
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *Failure
 }
@@ -3955,6 +3964,11 @@ func (r UpdateUserResponse) GetJSON403() *Failure {
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
 func (r UpdateUserResponse) GetJSON404() *Failure {
 	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateUserResponse) GetJSON409() *Failure {
+	return r.JSON409
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -4346,7 +4360,7 @@ func (c *ClientWithResponses) ListUsersWithResponse(ctx context.Context, params 
 
 // CreateUserWithBodyWithResponse Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4361,7 +4375,7 @@ func (c *ClientWithResponses) CreateUserWithBodyWithResponse(ctx context.Context
 
 // CreateUserWithResponse Create a user
 //
-// The user gets a first secret, named default. Without a password they cannot log in.
+// Names are unique, ignoring case. The user gets a first secret, named default. Without a password they cannot log in.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -5414,6 +5428,13 @@ func ParseCreateUserResponse(rsp *http.Response) (*CreateUserResponse, error) {
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Failure
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -5630,6 +5651,13 @@ func ParseUpdateUserResponse(rsp *http.Response) (*UpdateUserResponse, error) {
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Failure
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Failure
