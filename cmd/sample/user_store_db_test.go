@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"math"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/hongling2511/corekit/db"
 	"github.com/hongling2511/corekit/errx"
@@ -56,7 +55,7 @@ func TestOptionsWithoutADriverOpenMySQL(t *testing.T) {
 
 func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 	ctx := context.Background()
-	open := func(t *testing.T) *gorm.DB {
+	open := func(t *testing.T) *sql.DB {
 		t.Helper()
 		opts := db.NewOptions()
 		opts.Driver = driver
@@ -147,8 +146,9 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 	})
 	t.Run("reports another unique index's refusal as the database error code", func(t *testing.T) {
 		s := newStore(t)
-		require.NoError(t, s.tx.Conn(ctx).Exec("CREATE UNIQUE INDEX uq_other ON users (password_hash)").Error)
-		_, err := s.Create(ctx, "ada")
+		_, err := s.tx.SQL(ctx).ExecContext(ctx, "CREATE UNIQUE INDEX uq_other ON users (password_hash)")
+		require.NoError(t, err)
+		_, err = s.Create(ctx, "ada")
 		require.NoError(t, err)
 
 		_, err = s.Create(ctx, "bob") // both without a password
@@ -188,8 +188,8 @@ func testUserDBStore(t *testing.T, driver string, srv dbServer) {
 		// Both schemas hold every unsigned 64-bit key, as MySQL's BIGINT UNSIGNED does.
 		s := newStore(t)
 		const big = "9223372036854775808" // 2^63
-		key, _ := strconv.ParseUint(big, 10, 64)
-		require.NoError(t, s.tx.Conn(ctx).Exec("INSERT INTO users (id, name) VALUES (?, ?)", key, "existing").Error)
+		_, err := s.tx.SQL(ctx).ExecContext(ctx, "INSERT INTO users (id, name) VALUES ("+big+", 'existing')")
+		require.NoError(t, err)
 
 		users, total, err := s.List(ctx, 20, 0)
 		require.NoError(t, err)

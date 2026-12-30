@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql" // drivers of the observer's connection
@@ -77,7 +78,8 @@ func testTxManager(t *testing.T, driver, sqlDriver string, srv server, unreachab
 		return db.NewTxManager(g), count
 	}
 	insert := func(ctx context.Context, m *db.TxManager, name string) error {
-		return m.Conn(ctx).Exec("INSERT INTO items (name) VALUES (?)", name).Error
+		_, err := m.SQL(ctx).ExecContext(ctx, "INSERT INTO items (name) VALUES ('"+name+"')")
+		return err
 	}
 	// released asserts that the pool's connection is free again: the
 	// transaction ended rather than being left open.
@@ -224,42 +226,6 @@ func testTxManager(t *testing.T, driver, sqlDriver string, srv server, unreachab
 		assert.Equal(t, 0, count(), "the outer one rolls back both")
 		released(t, m, count)
 	})
-	t.Run("SQL gives the transaction Conn gives, committed or rolled back with it", func(t *testing.T) {
-		m, count := setup(t)
-		both := func(ctx context.Context) error {
-			if err := insert(ctx, m, "gorm"); err != nil {
-				return err
-			}
-			_, err := m.SQL(ctx).ExecContext(ctx, "INSERT INTO items (name) VALUES ('sql')")
-			return err
-		}
-		failed := errors.New("third step failed")
-
-		err := m.Transaction(ctx, func(ctx context.Context) error {
-			if err := both(ctx); err != nil {
-				return err
-			}
-			assert.Equal(t, 0, count(), "not committed yet")
-			return failed
-		})
-		assert.Same(t, failed, err)
-		assert.PanicsWithValue(t, "boom", func() {
-			_ = m.Transaction(ctx, func(ctx context.Context) error {
-				if err := both(ctx); err != nil {
-					return err
-				}
-				panic("boom")
-			})
-		})
-		assert.Equal(t, 0, count())
-
-		require.NoError(t, m.Transaction(ctx, both))
-		assert.Equal(t, 2, count())
-		_, err = m.SQL(ctx).ExecContext(ctx, "INSERT INTO items (name) VALUES ('alone')")
-		require.NoError(t, err)
-		assert.Equal(t, 3, count(), "outside a transaction it is the pool, which commits at once")
-		released(t, m, count)
-	})
 	t.Run("an update counts the rows it matches, changed or not", func(t *testing.T) {
 		m, _ := setup(t)
 		require.NoError(t, insert(ctx, m, "a"))
@@ -270,11 +236,23 @@ func testTxManager(t *testing.T, driver, sqlDriver string, srv server, unreachab
 			n, err := res.RowsAffected()
 			require.NoError(t, err)
 			assert.Equal(t, want, n, name)
-			assert.Equal(t, want, m.Conn(ctx).Exec("UPDATE items SET name = 'a' WHERE name = ?", name).RowsAffected, "gorm: %s", name)
 		}
 	})
 	t.Run("names its driver", func(t *testing.T) {
 		m, _ := setup(t)
 		assert.Equal(t, driver, m.Driver())
+
+		// Also over a pool that Open did not make.
+		pool, err := sql.Open(sqlDriver, srv.NewDatabase(t.Context(), t))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = pool.Close() })
+		m = db.NewTxManager(pool)
+		assert.Equal(t, driver, m.Driver())
+		_, err = m.SQL(ctx).ExecContext(ctx, "SELECT 1")
+		require.NoError(t, err)
+		require.NoError(t, db.Migrate(ctx, pool, fstest.MapFS{
+			"00001_items.sql": {Data: []byte("-- +goose Up\nCREATE TABLE items (name VARCHAR(64) NOT NULL);\n")},
+		}))
+		require.NoError(t, insert(ctx, m, "a"))
 	})
 }

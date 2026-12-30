@@ -72,16 +72,17 @@ linters:
           deny:
             - pkg: github.com/prometheus/
               desc: Prometheus is used only in obs; record through obs.Metrics
-        # gorm stays in db; the sample's tests hold the *gorm.DB that db.Open returns.
-        gorm-only-in-db:
+        # The code sqlc generates stays in the sample's data layer: the stores and
+        # queries.go, which chooses between the two databases.
+        sample-queries-only-in-stores:
           list-mode: lax
           files:
             - $all
-            - "!${config-path}/db/**"
-            - "!${config-path}/cmd/sample/**_test.go"
+            - "!${config-path}/cmd/sample/*_store_db.go"
+            - "!${config-path}/cmd/sample/queries.go"
           deny:
-            - pkg: gorm.io/
-              desc: gorm is used only in db; stores run sqlc's queries on TxManager.SQL
+            - pkg: github.com/hongling2511/corekit/cmd/sample/internal/
+              desc: the generated queries are used only in store implementations
         # goose stays in db, which runs the migrations (db.Migrate).
         goose-only-in-db:
           list-mode: lax
@@ -167,7 +168,7 @@ linters:
             - "${config-path}/cmd/sample/user_service.go"
             - "${config-path}/cmd/sample/secret_service.go"
           deny:
-            - pkg: gorm.io/
+            - pkg: database/sql
               desc: the service layer depends on the store and transactor interfaces
             - pkg: github.com/hongling2511/corekit/db
               desc: the service layer depends on the store and transactor interfaces

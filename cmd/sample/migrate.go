@@ -21,7 +21,7 @@ func migrateCommand(opts *Options) app.Command {
 			}
 			// The database opened names the migrations, not db.driver as
 			// written: an empty one opens MySQL.
-			files, err := migrations(g.Name())
+			files, err := migrations(db.NewTxManager(g).Driver())
 			if err == nil {
 				err = db.Migrate(ctx, g, files)
 			}
