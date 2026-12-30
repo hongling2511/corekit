@@ -72,16 +72,16 @@ linters:
           deny:
             - pkg: github.com/prometheus/
               desc: Prometheus is used only in obs; record through obs.Metrics
-        # gorm stays in db and in the sample's data layer, which implements its store over it.
+        # gorm stays in db; the sample's tests hold the *gorm.DB that db.Open returns.
         gorm-only-in-db:
           list-mode: lax
           files:
             - $all
             - "!${config-path}/db/**"
-            - "!${config-path}/cmd/sample/**"
+            - "!${config-path}/cmd/sample/**_test.go"
           deny:
             - pkg: gorm.io/
-              desc: gorm is used only in db and in store implementations
+              desc: gorm is used only in db; stores run sqlc's queries on TxManager.SQL
         # goose stays in db, which runs the migrations (db.Migrate).
         goose-only-in-db:
           list-mode: lax

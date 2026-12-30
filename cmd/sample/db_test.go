@@ -388,8 +388,8 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 		d    *driver
 		want string // the list statement, as logged
 	}{
-		{mysqlDriver, `"sql":"SELECT * FROM ` + "`users`" + ` ORDER BY id LIMIT ?"`},
-		{postgresDriver, `"sql":"SELECT * FROM \"users\" ORDER BY id LIMIT $1`},
+		{mysqlDriver, `"sql":"-- name: ListUsers :many\nSELECT id, name FROM users ORDER BY id LIMIT ? OFFSET ?`},
+		{postgresDriver, `"sql":"-- name: ListUsers :many\nSELECT id, name FROM users ORDER BY id LIMIT $1 OFFSET $2`},
 	} {
 		t.Run(tt.d.name, func(t *testing.T) {
 			s, base := startHTTP(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--log.level=debug")...)
@@ -404,7 +404,7 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 				}
 			}
 			require.Len(t, sqlLines, 2, "a count and a page for the list")
-			assert.Contains(t, sqlLines[0].raw, `"sql":"SELECT count(*) FROM `)
+			assert.Contains(t, sqlLines[0].raw, `"sql":"-- name: CountUsers :one\nSELECT COUNT(*) FROM users`)
 			assert.Contains(t, sqlLines[1].raw, tt.want)
 			for _, l := range sqlLines {
 				assert.Contains(t, l.raw, `"level":"DEBUG"`)
@@ -416,16 +416,10 @@ func TestSQLIsLoggedWithTheRequestTraceID(t *testing.T) {
 
 func TestSlowQueriesAreMarked(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct {
-		d                *driver
-		users, secretsIn string // the start of each insert, as logged
-	}{
-		{mysqlDriver, "INSERT INTO `users`", "INSERT INTO `secrets`"},
-		{postgresDriver, `INSERT INTO \"users\"`, `INSERT INTO \"secrets\"`},
-	} {
-		t.Run(tt.d.name, func(t *testing.T) {
+	for _, d := range []*driver{mysqlDriver, postgresDriver} {
+		t.Run(d.name, func(t *testing.T) {
 			// Every statement takes longer than a nanosecond: each one is slow.
-			s, base := startHTTP(t, nil, append(tt.d.args(tt.d.migratedDatabase(t)), "--db.slow_threshold=1ns")...)
+			s, base := startHTTP(t, nil, append(d.args(d.migratedDatabase(t)), "--db.slow_threshold=1ns")...)
 
 			r := request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
 
@@ -436,8 +430,8 @@ func TestSlowQueriesAreMarked(t *testing.T) {
 				}
 			}
 			require.Len(t, slow, 2, "the user's and its initial secret's inserts, logged at the default level: info")
-			assert.Contains(t, slow[0].raw, tt.users)
-			assert.Contains(t, slow[1].raw, tt.secretsIn)
+			assert.Contains(t, slow[0].raw, "INSERT INTO users ")
+			assert.Contains(t, slow[1].raw, "INSERT INTO secrets ")
 			for _, l := range slow {
 				assert.Contains(t, l.raw, `"level":"WARN"`)
 				assert.Contains(t, l.raw, `"slow":true`)
