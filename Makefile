@@ -10,6 +10,7 @@ PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 SWAG_VERSION               := v1.16.6
 OAPI_CODEGEN_VERSION       := v2.9.0
+SQLC_VERSION               := v1.31.1
 
 BIN                := $(CURDIR)/bin
 GOLANGCI_LINT      := $(BIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)/golangci-lint
@@ -19,6 +20,7 @@ PROTOC_GEN_GO      := $(BIN)/protoc-gen-go-$(PROTOC_GEN_GO_VERSION)/protoc-gen-g
 PROTOC_GEN_GO_GRPC := $(BIN)/protoc-gen-go-grpc-$(PROTOC_GEN_GO_GRPC_VERSION)/protoc-gen-go-grpc
 SWAG               := $(BIN)/swag-$(SWAG_VERSION)/swag
 OAPI_CODEGEN       := $(BIN)/oapi-codegen-$(OAPI_CODEGEN_VERSION)/oapi-codegen
+SQLC               := $(BIN)/sqlc-$(SQLC_VERSION)/sqlc
 
 # The git ref buf breaking compares the proto files with; CI fetches it.
 BUF_BREAKING_AGAINST ?= origin/main
@@ -55,10 +57,13 @@ lint: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF)
 	fi
 
 # buf generates the gRPC code with the pinned plugins, gen-openapi.sh the
-# OpenAPI document and the SDK, then go generate regenerates the rest. CI checks the result matches what is committed.
-gen: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN)
+# OpenAPI document and the SDK, sqlc the database queries (cmd/sample/sqlc.yaml),
+# then go generate regenerates the rest. CI checks the result matches what is committed.
+gen: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN) $(SQLC)
 	PATH="$(dir $(PROTOC_GEN_GO)):$(dir $(PROTOC_GEN_GO_GRPC)):$$PATH" $(BUF) generate --clean
 	SWAG=$(SWAG) OAPI_CODEGEN=$(OAPI_CODEGEN) scripts/gen-openapi.sh
+	rm -rf cmd/sample/internal/mysqldb cmd/sample/internal/pgdb # sqlc leaves the code of a deleted file
+	cd cmd/sample && $(SQLC) generate
 	go generate ./...
 
 # Runs the sample service (its HTTP API on http.addr, default :8080, and its
@@ -74,7 +79,7 @@ run:
 docker:
 	@echo "docker: no image to build yet"
 
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN)
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(SWAG) $(OAPI_CODEGEN) $(SQLC)
 
 $(GOLANGCI_LINT):
 	GOBIN=$(dir $@) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
@@ -96,3 +101,6 @@ $(SWAG):
 
 $(OAPI_CODEGEN):
 	GOBIN=$(dir $@) go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+
+$(SQLC):
+	GOBIN=$(dir $@) go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)

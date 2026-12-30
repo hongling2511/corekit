@@ -1,0 +1,35 @@
+# `make gen` runs sqlc on this file: it reads the tables from the migrations
+# and turns the queries in queries/<driver> into Go, one package for each
+# database, with the same names in both. queries.go makes one of the two.
+version: "2"
+sql:
+  - engine: mysql
+    schema: migrations/mysql
+    queries: queries/mysql
+    gen:
+      go:
+        package: mysqldb
+        out: internal/mysqldb
+        sql_package: database/sql
+        emit_interface: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema: migrations/postgres
+    queries: queries/postgres
+    gen:
+      go:
+        package: pgdb
+        out: internal/pgdb
+        sql_package: database/sql
+        emit_interface: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+        overrides:
+          # The keys are NUMERIC(20) in PostgreSQL, uint64 in Go as from
+          # MySQL. Column by column, not by type: a NUMERIC that is not a
+          # key, such as an amount, must not become an integer.
+          - {column: users.id, go_type: uint64}
+          - {column: secrets.id, go_type: uint64}
+          - {column: secrets.user_id, go_type: uint64}
+          - {column: authz_rules.id, go_type: uint64}
