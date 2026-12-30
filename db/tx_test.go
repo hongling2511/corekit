@@ -41,6 +41,9 @@ func TestTxManager(t *testing.T) {
 			require.NoError(t, err, "start %s (needs Docker)", d.driver)
 			t.Cleanup(func() { _ = srv.Terminate(context.Background()) })
 			testTxManager(t, d.driver, d.sqlDriver, srv, d.unreachable)
+			t.Run("logs and traces the statements run on SQL", func(t *testing.T) {
+				testSQLIsObserved(t, d.driver, srv.NewDatabase(t.Context(), t))
+			})
 		})
 	}
 }
@@ -220,5 +223,58 @@ func testTxManager(t *testing.T, driver, sqlDriver string, srv server, unreachab
 		assert.Same(t, failed, err)
 		assert.Equal(t, 0, count(), "the outer one rolls back both")
 		released(t, m, count)
+	})
+	t.Run("SQL gives the transaction Conn gives, committed or rolled back with it", func(t *testing.T) {
+		m, count := setup(t)
+		both := func(ctx context.Context) error {
+			if err := insert(ctx, m, "gorm"); err != nil {
+				return err
+			}
+			_, err := m.SQL(ctx).ExecContext(ctx, "INSERT INTO items (name) VALUES ('sql')")
+			return err
+		}
+		failed := errors.New("third step failed")
+
+		err := m.Transaction(ctx, func(ctx context.Context) error {
+			if err := both(ctx); err != nil {
+				return err
+			}
+			assert.Equal(t, 0, count(), "not committed yet")
+			return failed
+		})
+		assert.Same(t, failed, err)
+		assert.PanicsWithValue(t, "boom", func() {
+			_ = m.Transaction(ctx, func(ctx context.Context) error {
+				if err := both(ctx); err != nil {
+					return err
+				}
+				panic("boom")
+			})
+		})
+		assert.Equal(t, 0, count())
+
+		require.NoError(t, m.Transaction(ctx, both))
+		assert.Equal(t, 2, count())
+		_, err = m.SQL(ctx).ExecContext(ctx, "INSERT INTO items (name) VALUES ('alone')")
+		require.NoError(t, err)
+		assert.Equal(t, 3, count(), "outside a transaction it is the pool, which commits at once")
+		released(t, m, count)
+	})
+	t.Run("an update counts the rows it matches, changed or not", func(t *testing.T) {
+		m, _ := setup(t)
+		require.NoError(t, insert(ctx, m, "a"))
+
+		for name, want := range map[string]int64{"a": 1, "missing": 0} {
+			res, err := m.SQL(ctx).ExecContext(ctx, "UPDATE items SET name = 'a' WHERE name = '"+name+"'")
+			require.NoError(t, err)
+			n, err := res.RowsAffected()
+			require.NoError(t, err)
+			assert.Equal(t, want, n, name)
+			assert.Equal(t, want, m.Conn(ctx).Exec("UPDATE items SET name = 'a' WHERE name = ?", name).RowsAffected, "gorm: %s", name)
+		}
+	})
+	t.Run("names its driver", func(t *testing.T) {
+		m, _ := setup(t)
+		assert.Equal(t, driver, m.Driver())
 	})
 }

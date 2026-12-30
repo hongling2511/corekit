@@ -139,7 +139,7 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 		return nil, err
 	}
 	g, err := gorm.Open(dialector, &gorm.Config{
-		Logger:               &sqlLogger{slow: opts.SlowThreshold},
+		Logger:               &sqlLogger{slow: opts.SlowThreshold, tracer: tracer, system: d.system},
 		DisableAutomaticPing: true,
 	})
 	if err != nil {
@@ -191,6 +191,9 @@ func mysqlDialector(dsn string) (gorm.Dialector, error) {
 		return nil, errors.New("db.dsn: invalid MySQL data source name")
 	}
 	cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
+	// An UPDATE affects the rows it matches, changed or not, as in
+	// PostgreSQL: 0 then means there is no such row.
+	cfg.ClientFoundRows = true
 	// Skipping the version query keeps Open off the network; the dialect
 	// then assumes MySQL 8 or later.
 	return gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), nil
