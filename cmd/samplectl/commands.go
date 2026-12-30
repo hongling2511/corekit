@@ -27,6 +27,7 @@ type cli struct {
 	client *sdk.ClientWithResponses
 	json   bool
 	out    io.Writer
+	errOut io.Writer
 }
 
 func newRootCommand() *cobra.Command {
@@ -45,7 +46,7 @@ func newRootCommand() *cobra.Command {
 			default:
 				return fmt.Errorf("--output: %q is not table or json", output)
 			}
-			c.out = cmd.OutOrStdout()
+			c.out, c.errOut = cmd.OutOrStdout(), cmd.ErrOrStderr()
 			var err error
 			if c.path, err = configPath(configFlag); err != nil {
 				return err
@@ -136,16 +137,16 @@ func (c *cli) usersCommand() *cobra.Command {
 	create.Flags().BoolVar(&withPassword, "with-password", false, "give the user the password in "+passwordEnv+" or on standard input; without one they cannot log in")
 	users.AddCommand(
 		create,
-		&cobra.Command{
-			Use: "list", Short: "List the users", Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				r, err := c.client.ListUsersWithResponse(cmd.Context())
-				if err != nil {
-					return err
-				}
-				return c.printUsers(r.JSON200.Data.Items, r.JSON200.Data.Items...)
-			},
-		},
+		listCommand("List the users, a page at a time", func(ctx context.Context, page, size int) error {
+			r, err := c.client.ListUsersWithResponse(ctx, &sdk.ListUsersParams{Page: &page, PageSize: &size})
+			if err != nil {
+				return err
+			}
+			if err := c.printUsers(r.JSON200.Data.Items, r.JSON200.Data.Items...); err != nil {
+				return err
+			}
+			return c.noteTotal(page, len(r.JSON200.Data.Items), r.JSON200.Data.Total)
+		}),
 		&cobra.Command{
 			Use: "get ID", Short: "Show a user", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -187,16 +188,16 @@ func (c *cli) secretsCommand() *cobra.Command {
 				return c.printSecrets(r.JSON200.Data, r.JSON200.Data)
 			},
 		},
-		&cobra.Command{
-			Use: "list", Short: "List the secrets", Args: cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				r, err := c.client.ListSecretsWithResponse(cmd.Context())
-				if err != nil {
-					return err
-				}
-				return c.printSecrets(r.JSON200.Data.Items, r.JSON200.Data.Items...)
-			},
-		},
+		listCommand("List the secrets, a page at a time", func(ctx context.Context, page, size int) error {
+			r, err := c.client.ListSecretsWithResponse(ctx, &sdk.ListSecretsParams{Page: &page, PageSize: &size})
+			if err != nil {
+				return err
+			}
+			if err := c.printSecrets(r.JSON200.Data.Items, r.JSON200.Data.Items...); err != nil {
+				return err
+			}
+			return c.noteTotal(page, len(r.JSON200.Data.Items), r.JSON200.Data.Total)
+		}),
 		&cobra.Command{
 			Use: "get ID", Short: "Show a secret", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -223,6 +224,28 @@ func (c *cli) secretsCommand() *cobra.Command {
 		}),
 	)
 	return secrets
+}
+
+// listCommand returns the command that lists the page its flags name.
+func listCommand(short string, list func(ctx context.Context, page, size int) error) *cobra.Command {
+	var page, size int
+	cmd := &cobra.Command{
+		Use: "list", Short: short, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return list(cmd.Context(), page, size) },
+	}
+	cmd.Flags().IntVar(&page, "page", 1, "page to list, from 1")
+	cmd.Flags().IntVar(&size, "page-size", 20, "the most items in a page, up to 100")
+	return cmd
+}
+
+// noteTotal says on standard error, apart from the data, when a page is
+// not the whole list.
+func (c *cli) noteTotal(page, shown, total int) error {
+	if shown == total {
+		return nil
+	}
+	_, err := fmt.Fprintf(c.errOut, "page %d: %d of %d\n", page, shown, total)
+	return err
 }
 
 func deleteCommand(what string, remove func(ctx context.Context, id string) error) *cobra.Command {

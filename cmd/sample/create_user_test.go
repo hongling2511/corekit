@@ -74,11 +74,12 @@ func TestCreateUserFailsWithAReasonAndCreatesNothing(t *testing.T) {
 	const good = "correct horse"
 
 	for name, tt := range map[string]struct{ user, password, want string }{
-		"name taken":        {"taken", good, `a user with this name already exists: "taken"`},
-		"no name":           {"", good, "the user name is empty"},
-		"name too long":     {strings.Repeat("é", 256), good, "user name longer than 255 characters"},
-		"no password":       {"ada", "", "no password: set SAMPLE_USER_PASSWORD or pipe it to standard input"},
-		"password too long": {"ada", strings.Repeat("x", 73), "password longer than 72 bytes"},
+		"name taken":             {"taken", good, "user name already exists"},
+		"name taken in capitals": {"Taken", good, "user name already exists"},
+		"no name":                {"", good, "the user name is empty"},
+		"name too long":          {strings.Repeat("é", 256), good, "user name longer than 255 characters"},
+		"no password":            {"ada", "", "no password: set SAMPLE_USER_PASSWORD or pipe it to standard input"},
+		"password too long":      {"ada", strings.Repeat("x", 73), "password longer than 72 bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := run(t, []string{"SAMPLE_USER_PASSWORD=" + tt.password}, createUserArgs(mysqlDriver, dsn, tt.user)...)

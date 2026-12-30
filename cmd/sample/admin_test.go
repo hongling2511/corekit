@@ -2,6 +2,7 @@ package main_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -297,8 +298,8 @@ func TestNamedProfilesWithSecondsAreDeltasOverThatWindow(t *testing.T) {
 	began := time.Now()
 	go func() { busy <- fetchProfile(t, admin+"/debug/pprof/allocs?seconds=2") }()
 	time.Sleep(200 * time.Millisecond)
-	for range 200 { // allocations within the window
-		request(t, http.MethodPost, base+"/users", `{"name": "ada"}`)
+	for i := range 200 { // allocations within the window
+		request(t, http.MethodPost, base+"/users", fmt.Sprintf(`{"name": "ada %d"}`, i))
 	}
 	// Allocation profiles show the state as of the last garbage collection.
 	fetchProfile(t, admin+"/debug/pprof/heap?gc=1")

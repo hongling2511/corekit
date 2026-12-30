@@ -10,7 +10,7 @@ import "encoding/json"
 //	@version		1.0
 //	@description	Users, their secrets, tokens, authorization rules and tasks.
 //	@description
-//	@description	Every response, success or failure, is one JSON envelope: `code`, `message`, `data` and `trace_id`. `code` is 0 on success; otherwise it is a business error code, `data` is null and the HTTP status is the one registered for the code. docs/errcodes.md lists the codes. The `data` of a list is always `{"items": [...], "total": n}`; an empty list is `[]`, never null.
+//	@description	Every response, success or failure, is one JSON envelope: `code`, `message`, `data` and `trace_id`. `code` is 0 on success; otherwise it is a business error code, `data` is null and the HTTP status is the one registered for the code. docs/errcodes.md lists the codes. The `data` of a list is always `{"items": [...], "total": n}`; `total` counts the whole list and `items` holds the page that `page` and `page_size` ask for; an empty page is `[]`, never null.
 //	@description
 //	@description	Besides the failures listed with an operation, any operation can answer 100001 (500), 100005 (500), 100008 (504), 100009 (429) and, given a body that is not declared as JSON, 100011 (415).
 //	@description

@@ -18,13 +18,13 @@ type fakeSecretStore struct {
 
 func newFakeSecretStore() *fakeSecretStore { return &fakeSecretStore{nextID: 1} }
 
-func (s *fakeSecretStore) List(ctx context.Context) ([]Secret, error) {
+func (s *fakeSecretStore) List(ctx context.Context, limit, offset int) ([]Secret, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.secrets), nil
+	return fakePage(s.secrets, limit, offset), len(s.secrets), nil
 }
 
 func (s *fakeSecretStore) Get(ctx context.Context, id string) (Secret, error) {

@@ -19,8 +19,12 @@ type fakeAuthzRuleStore struct {
 	nextID int
 }
 
-func (s *fakeAuthzRuleStore) List(context.Context) ([]AuthzRule, error) {
+func (s *fakeAuthzRuleStore) All(context.Context) ([]AuthzRule, error) {
 	return slices.Clone(s.rules), nil
+}
+
+func (s *fakeAuthzRuleStore) List(_ context.Context, limit, offset int) ([]AuthzRule, int, error) {
+	return fakePage(s.rules, limit, offset), len(s.rules), nil
 }
 
 func (s *fakeAuthzRuleStore) Create(_ context.Context, r AuthzRule) (AuthzRule, error) {

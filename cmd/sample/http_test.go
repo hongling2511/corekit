@@ -488,9 +488,9 @@ func TestJSONContentTypeWithACharsetOrInAnyCaseIsAccepted(t *testing.T) {
 	t.Parallel()
 	_, base := startHTTP(t, nil)
 
-	for _, ct := range []string{"application/json; charset=utf-8", "Application/JSON"} {
+	for name, ct := range map[string]string{"ada": "application/json; charset=utf-8", "bob": "Application/JSON"} {
 		t.Run(ct, func(t *testing.T) {
-			r := request(t, http.MethodPost, base+"/users", `{"name":"Ada"}`, "Content-Type", ct)
+			r := request(t, http.MethodPost, base+"/users", `{"name":"`+name+`"}`, "Content-Type", ct)
 
 			assert.Equal(t, http.StatusOK, r.Status, r.Raw)
 		})

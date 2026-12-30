@@ -100,7 +100,7 @@ type DeadTask struct {
 }
 
 // DeadTasks returns up to limit (at least 1) dead tasks, the most recent
-// failure first.
+// failure first. DeadTaskPage reads them page by page, with their number.
 func (c *Client) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	type result struct {
 		infos []*asynq.TaskInfo
@@ -125,11 +125,57 @@ func (c *Client) DeadTasks(ctx context.Context, limit int) ([]DeadTask, error) {
 	if r.err != nil {
 		return nil, fmt.Errorf("list dead tasks: %w", r.err)
 	}
-	tasks := make([]DeadTask, 0, len(r.infos))
-	for _, i := range r.infos {
+	return deadTasks(r.infos), nil
+}
+
+// DeadTaskPage returns one page of the dead tasks, the most recent failure
+// first, and how many there are in all. Pages count from 1 and hold up to
+// size (at least 1) tasks; one past the end is empty. The queue keeps the
+// latest 10000 dead tasks, each for 90 days.
+func (c *Client) DeadTaskPage(ctx context.Context, page, size int) ([]DeadTask, int, error) {
+	type result struct {
+		infos []*asynq.TaskInfo
+		total int
+		err   error
+	}
+	page = min(max(page, 1), maxDeadTaskPage) // no overflow in the inspector
+	// The inspector takes no context: the calls are left to finish on their
+	// own when ctx ends first.
+	done := make(chan result, 1)
+	go func() {
+		var r result
+		if r.infos, r.err = c.inspector.ListArchivedTasks(queue, asynq.Page(page), asynq.PageSize(max(size, 1))); r.err == nil {
+			var info *asynq.QueueInfo
+			if info, r.err = c.inspector.GetQueueInfo(queue); r.err == nil {
+				r.total = info.Archived
+			}
+		}
+		done <- r
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
+	if errors.Is(r.err, asynq.ErrQueueNotFound) {
+		return []DeadTask{}, 0, nil // no task was ever queued
+	}
+	if r.err != nil {
+		return nil, 0, fmt.Errorf("list dead tasks: %w", r.err)
+	}
+	return deadTasks(r.infos), r.total, nil
+}
+
+// maxDeadTaskPage is past the last page of any size.
+const maxDeadTaskPage = 1 << 20
+
+func deadTasks(infos []*asynq.TaskInfo) []DeadTask {
+	tasks := make([]DeadTask, 0, len(infos))
+	for _, i := range infos {
 		tasks = append(tasks, DeadTask{ID: i.ID, Type: i.Type, Payload: i.Payload, Retried: i.Retried, Error: i.LastErr, FailedAt: i.LastFailedAt})
 	}
-	return tasks, nil
+	return tasks
 }
 
 // notBefore returns t rounded up to a whole second. The queue keeps the

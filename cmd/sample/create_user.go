@@ -22,7 +22,7 @@ const userPasswordEnv = "SAMPLE_USER_PASSWORD"
 
 // createUserCommand creates one user who can log in, such as the first,
 // whom no one is logged in to create through the API. It goes through the
-// same service as POST /users, except that it refuses a name already taken,
+// same service as POST /users, but asks for a password. A name is taken once,
 // so running it twice does not make two users.
 func createUserCommand(opts *Options) app.Command {
 	var name string
@@ -37,13 +37,16 @@ func createUserCommand(opts *Options) app.Command {
 			if err != nil {
 				return err
 			}
+			if password == "" {
+				return errors.New("the password is empty")
+			}
 			database, err := db.Open(ctx, &opts.DB, nil)
 			if err != nil {
 				return err
 			}
 			tx := db.NewTxManager(database)
 			users := newUserDBStore(tx)
-			u, err := newUserService(tx, users, users, newSecretDBStore(tx)).CreateNamed(ctx, CreateUser{Name: name, Password: password})
+			u, err := newUserService(tx, users, users, newSecretDBStore(tx)).Create(ctx, CreateUser{Name: name, Password: password})
 			if err == nil {
 				// The ID is what the user logs in with.
 				slog.InfoContext(ctx, "user created", "id", u.ID, "name", u.Name)

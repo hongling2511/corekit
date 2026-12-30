@@ -38,7 +38,8 @@ func OK(c *gin.Context, data any) {
 }
 
 // List answers with 200 and the success envelope whose data is
-// {"items": [...], "total": n}; total is the size of the whole collection.
+// {"items": [...], "total": n}; total is the size of the whole
+// collection, not of the page items holds (see BindPage).
 func List[T any](c *gin.Context, items []T, total int) {
 	if items == nil {
 		items = []T{}
