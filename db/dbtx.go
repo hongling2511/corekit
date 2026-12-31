@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 // DBTX runs SQL as written, on the pool or in a transaction: the interface
@@ -19,37 +17,33 @@ type DBTX interface {
 }
 
 // SQL returns the connection a store runs its SQL on: the transaction of
-// this manager ctx carries, or else the pool, as Conn does for gorm. Both
-// give the same transaction, so a store may use either.
+// this manager ctx carries, or else the pool.
 //
-// Each statement is logged and traced as gorm's are, in the context of the
-// call: a client span named db.query, db.create, db.update or db.delete
-// after what it does (db.raw for anything else), and a log record with
-// placeholders, never values. A record has "rows", the rows affected, for
+// Each statement is logged and traced in the context of the call: a client
+// span named db.query, db.create, db.update or db.delete after what it does
+// (db.raw for anything else), and a log record with placeholders, never
+// values (see observer). A record has "rows", the rows affected, for
 // ExecContext alone. For the queries both cover the time to the first row:
 // an error reading later rows reaches only the caller. What a statement
 // from PrepareContext runs is neither logged nor traced.
 //
 // Placeholders are the database's own: ? for MySQL, $1 for PostgreSQL.
 func (m *TxManager) SQL(ctx context.Context) DBTX {
-	g := m.Conn(ctx)
-	obs, ok := g.Logger.(*sqlLogger)
-	if !ok { // a pool Open did not make
-		obs = &sqlLogger{slow: NewOptions().SlowThreshold, system: g.Name()}
+	if tx, ok := ctx.Value(txKey{m}).(*sql.Tx); ok {
+		return observedDBTX{DBTX: tx, obs: m.obs}
 	}
-	return observedDBTX{DBTX: g.Statement.ConnPool, obs: obs}
+	return observedDBTX{DBTX: m.pool, obs: m.obs}
 }
 
 // Driver returns the database's name as Options.Driver has it: "mysql" or
-// "postgres". A store whose SQL differs between the two chooses by it.
-func (m *TxManager) Driver() string { return m.db.Name() }
-
-var _ DBTX = gorm.ConnPool(nil)
+// "postgres" ("" for a pool of neither, which Open does not make). A store
+// whose SQL differs between the two chooses by it.
+func (m *TxManager) Driver() string { return m.driver }
 
 // observedDBTX is a DBTX that logs and traces its statements.
 type observedDBTX struct {
 	DBTX
-	obs *sqlLogger
+	obs *observer
 }
 
 func (d observedDBTX) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
@@ -82,16 +76,16 @@ func (d observedDBTX) QueryRowContext(ctx context.Context, query string, args ..
 // start begins the span of one statement, named fallback unless the
 // statement's verb names it. The function it returns ends the span and
 // logs the statement.
-func (l *sqlLogger) start(ctx context.Context, query, fallback string) (context.Context, func(rows int64, err error)) {
+func (o *observer) start(ctx context.Context, query, fallback string) (context.Context, func(rows int64, err error)) {
 	begin := time.Now()
 	end := func(error, map[string]string) {}
-	if l.tracer != nil {
-		ctx, end = l.tracer.StartClientSpan(ctx, spanName(query, fallback))
+	if o.tracer != nil {
+		ctx, end = o.tracer.StartClientSpan(ctx, spanName(query, fallback))
 	}
 	return ctx, func(rows int64, err error) {
-		l.log(ctx, begin, func() (string, int64) { return query, rows }, err)
+		o.log(ctx, begin, query, rows, err)
 		end(err, map[string]string{
-			"db.system.name": l.system,
+			"db.system.name": o.system,
 			"db.query.text":  query, // placeholders, never values
 		})
 	}

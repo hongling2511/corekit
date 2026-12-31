@@ -89,7 +89,8 @@ func TestSecretDBStore(t *testing.T) {
 			t.Run("reports another foreign key's refusal as the database error code", func(t *testing.T) {
 				tx, users, secrets := newStores(t)
 				for _, stmt := range d.otherFK {
-					require.NoError(t, tx.Conn(ctx).Exec(stmt).Error)
+					_, err := tx.SQL(ctx).ExecContext(ctx, stmt)
+					require.NoError(t, err)
 				}
 				ada, err := users.Create(ctx, "ada")
 				require.NoError(t, err)

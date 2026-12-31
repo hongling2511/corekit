@@ -1,4 +1,4 @@
-// Package db opens corekit's database connection pool: gorm over MySQL or
+// Package db opens corekit's database connection pool, a *sql.DB over MySQL or
 // PostgreSQL, chosen by an embeddable options block, logging its SQL through
 // log/slog (with the trace_id of the context and a slow-query mark),
 // tracing every call as a child span of the caller's, with a readiness
@@ -12,17 +12,17 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/spf13/pflag"
-	gormmysql "gorm.io/driver/mysql"
-	gormpostgres "gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 // Options is the database options block. Embed it in an options object
@@ -85,7 +85,7 @@ func (o *Options) Validate() error {
 	if d, err := lookupDriver(o.Driver); err != nil {
 		errs = append(errs, err)
 	} else if o.DSN != "" {
-		if _, err := d.dialector(o.DSN); err != nil {
+		if _, err := d.connector(o.DSN); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -119,11 +119,14 @@ type Tracer interface {
 	StartClientSpan(ctx context.Context, name string) (context.Context, func(err error, attrs map[string]string))
 }
 
-// Open returns a connection pool configured by opts, logging through the
-// default slog logger and tracing with tracer (none when nil). It does not contact the
-// server: a server that is down shows in Ping, and so in readiness, not as
-// a start-up failure. Close it when done.
-func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
+// Open returns a connection pool configured by opts. It does not contact
+// the server: a server that is down shows in Ping, and so in readiness, not
+// as a start-up failure. Close it when done.
+//
+// A TxManager over the pool logs its statements through the default slog
+// logger and traces them with tracer (none when nil); those run on the pool
+// itself are neither logged nor traced.
+func Open(ctx context.Context, opts *Options, tracer Tracer) (*sql.DB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -134,102 +137,120 @@ func Open(ctx context.Context, opts *Options, tracer Tracer) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialector, err := d.dialector(opts.DSN)
+	c, err := d.connector(opts.DSN)
 	if err != nil {
 		return nil, err
 	}
-	g, err := gorm.Open(dialector, &gorm.Config{
-		Logger:               &sqlLogger{slow: opts.SlowThreshold, tracer: tracer, system: d.system},
-		DisableAutomaticPing: true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
+	pool := sql.OpenDB(openedConnector{c, openedDriver{
+		Driver: c.Driver(),
+		name:   d.name,
+		obs:    &observer{slow: opts.SlowThreshold, tracer: tracer, system: d.system},
+	}})
+	pool.SetMaxOpenConns(opts.MaxOpenConns)
+	pool.SetMaxIdleConns(opts.MaxIdleConns)
+	pool.SetConnMaxLifetime(opts.ConnMaxLifetime)
+	pool.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
+	return pool, nil
+}
+
+// openedDriver is the driver of a pool Open returned. The pool is all that
+// NewTxManager and Migrate are given, so what they need to know of it
+// travels here: they read it back with sql.DB's Driver.
+type openedDriver struct {
+	sqldriver.Driver
+	name string // the Options.Driver value, never empty
+	obs  *observer
+}
+
+// openedConnector makes the connections of its Connector, and names
+// openedDriver as their driver.
+type openedConnector struct {
+	sqldriver.Connector
+	driver openedDriver
+}
+
+func (c openedConnector) Driver() sqldriver.Driver { return c.driver }
+
+// opened returns what Open knew of pool. For a pool made otherwise, with
+// sql.Open say, it goes by the type of the pool's driver, with the default
+// slow-query threshold and no tracer; name is "" for any other driver than
+// the two Open uses.
+func opened(pool *sql.DB) (name string, obs *observer) {
+	switch d := pool.Driver().(type) {
+	case openedDriver:
+		return d.name, d.obs
+	case *mysql.MySQLDriver:
+		name = driverMySQL
+	case *stdlib.Driver:
+		name = driverPostgres
+	default:
+		return "", &observer{slow: NewOptions().SlowThreshold, system: "other_sql"}
 	}
-	sqlDB, err := g.DB()
-	if err != nil {
-		return nil, fmt.Errorf("open database: %w", err)
-	}
-	if tracer != nil {
-		if err := registerTracing(g, tracer, d.system); err != nil {
-			_ = sqlDB.Close()
-			return nil, err
-		}
-	}
-	sqlDB.SetMaxOpenConns(opts.MaxOpenConns)
-	sqlDB.SetMaxIdleConns(opts.MaxIdleConns)
-	sqlDB.SetConnMaxLifetime(opts.ConnMaxLifetime)
-	sqlDB.SetConnMaxIdleTime(opts.ConnMaxIdleTime)
-	return g, nil
+	d, _ := lookupDriver(name)
+	return name, &observer{slow: NewOptions().SlowThreshold, system: d.system}
 }
 
 // driver is what Open, Validate and Migrate need of one database.
 type driver struct {
-	// dialector parses dsn into the gorm dialector; it does not contact
-	// the server. The DSN holds the password: its error names the key,
-	// never the value.
-	dialector func(dsn string) (gorm.Dialector, error)
+	name string // the Options.Driver value
+	// connector parses dsn into what makes the connections; it does not
+	// contact the server. The DSN holds the password: its error names the
+	// key, never the value.
+	connector func(dsn string) (sqldriver.Connector, error)
 	system    string        // the OpenTelemetry db.system.name
 	goose     goose.Dialect // the dialect of the migrations
 }
 
-// lookupDriver returns the driver named name: an Options.Driver value, or
-// the name of the gorm dialector Open returns, which is the same.
+// lookupDriver returns the driver named name, an Options.Driver value.
 func lookupDriver(name string) (driver, error) {
 	switch name {
 	case driverMySQL, "": // Options built before the field existed open MySQL
-		return driver{dialector: mysqlDialector, system: "mysql", goose: goose.DialectMySQL}, nil
+		return driver{name: driverMySQL, connector: mysqlConnector, system: "mysql", goose: goose.DialectMySQL}, nil
 	case driverPostgres:
-		return driver{dialector: postgresDialector, system: "postgresql", goose: goose.DialectPostgres}, nil
+		return driver{name: driverPostgres, connector: postgresConnector, system: "postgresql", goose: goose.DialectPostgres}, nil
 	default:
 		return driver{}, fmt.Errorf("db.driver: invalid value %q, want mysql or postgres", name)
 	}
 }
 
-func mysqlDialector(dsn string) (gorm.Dialector, error) {
+func mysqlConnector(dsn string) (sqldriver.Connector, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return nil, errors.New("db.dsn: invalid MySQL data source name")
 	}
-	cfg.ParseTime = true // scan DATETIME into time.Time, as gorm and the migrations expect
+	cfg.ParseTime = true // scan DATETIME into time.Time, as sqlc and the migrations expect
 	// An UPDATE affects the rows it matches, changed or not, as in
 	// PostgreSQL: 0 then means there is no such row.
 	cfg.ClientFoundRows = true
-	// Skipping the version query keeps Open off the network; the dialect
-	// then assumes MySQL 8 or later.
-	return gormmysql.New(gormmysql.Config{DSN: cfg.FormatDSN(), SkipInitializeWithVersion: true}), nil
+	c, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, errors.New("db.dsn: invalid MySQL data source name")
+	}
+	return c, nil
 }
 
-// postgresDialector takes a URL or key=value pairs. Like libpq, pgx fills
+// postgresConnector takes a URL or key=value pairs. Like libpq, pgx fills
 // in what the DSN leaves out from the PG* environment variables.
-func postgresDialector(dsn string) (gorm.Dialector, error) {
-	if _, err := pgx.ParseConfig(dsn); err != nil {
+func postgresConnector(dsn string) (sqldriver.Connector, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
 		return nil, errors.New("db.dsn: invalid PostgreSQL data source name")
 	}
-	return gormpostgres.New(gormpostgres.Config{DSN: dsn}), nil
+	return stdlib.GetConnector(*cfg), nil
 }
 
 // Ping reports whether the server answers, giving up when ctx is done. It
 // is the readiness check of the database.
-func Ping(ctx context.Context, g *gorm.DB) error {
-	sqlDB, err := g.DB()
-	if err != nil {
-		return err
-	}
-	return sqlDB.PingContext(ctx)
-}
+func Ping(ctx context.Context, pool *sql.DB) error { return pool.PingContext(ctx) }
 
 // Close closes the pool, waiting for the statements in flight to finish.
 // When ctx is done first it returns ctx's error at once; the pool still
 // closes once those statements end.
-func Close(ctx context.Context, g *gorm.DB) error {
-	sqlDB, err := g.DB()
-	if err != nil {
-		return err
-	}
+func Close(ctx context.Context, pool *sql.DB) error {
 	done := make(chan error, 1)
-	go func() { done <- sqlDB.Close() }()
+	go func() { done <- pool.Close() }()
 	select {
-	case err = <-done:
+	case err := <-done:
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
